@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=3">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -52,7 +52,7 @@
 <section class="card" id="zonePanel">
   <div class="row-h"><b>Next predicted zones</b><small>estimate · based on <span id="zpTf">1m</span> chart</small></div>
   <div class="zgrid"><div class="zrow dem" id="zDem">—</div><div class="zrow sup" id="zSup">—</div></div>
-  <div class="cap">Nearest untested demand zone below price and supply zone above it, ranked by buy/sell volume, touches and recency. “Untested” = price hasn't revisited it since it formed. An estimate of where a reaction is likely, not a guarantee.</div>
+  <div class="cap">Picks the nearest demand zone below price and supply zone above it, ranked by buy/sell volume, touches and recency; untested zones (price hasn't revisited them since they formed) are preferred, and a tested one is used only if no untested zone is in reach. An estimate, not a guarantee.</div>
 </section>
 
 <section class="card">
@@ -71,5 +71,5 @@
 </main>
 <script src="lwc.js"></script>
 <script src="model.js?v=3"></script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body></html>
