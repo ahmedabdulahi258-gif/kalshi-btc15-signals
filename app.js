@@ -173,12 +173,12 @@ function render() {
   if (close && close > last) for (let t = last + tf; t <= close + tf; t += tf) { data.push({ time: t }); if (data.length > 2000) break; }
   try { candleS.setData(data); } catch (e) { console.error('E:candles', e.message, JSON.stringify(data.slice(-3)), JSON.stringify(data.filter(d => d.time == null || (d.open != null && (d.high == null || d.low == null || d.close == null))).slice(0, 3))); }
   try { deltaS.setData(delta); } catch (e) { console.error('E:delta', e.message, JSON.stringify(delta.filter(d => d.value == null || isNaN(d.value)).slice(0, 3))); }
-  if (K && K.market && K.market.strike) {
+  try { if (K && K.market && K.market.strike) {
     if (!strikeLine || strikeLine._v !== K.market.strike) { if (strikeLine) candleS.removePriceLine(strikeLine.l); strikeLine = { _v: K.market.strike, l: candleS.createPriceLine({ price: K.market.strike, color: '#f59e0b', lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: 'STRIKE' }) }; }
-  } else if (strikeLine) { candleS.removePriceLine(strikeLine.l); strikeLine = null; }
+  } else if (strikeLine) { candleS.removePriceLine(strikeLine.l); strikeLine = null; } } catch (e) { console.error('E:strike', e.message); }
   const key = tf + ':' + (close || 0);
-  if (!fitDone[key]) { fitDone = {}; fitDone[key] = 1; fitRange(close); }
-  placeLines(); legendFor(null);
+  if (!fitDone[key]) { fitDone = {}; fitDone[key] = 1; try { fitRange(close); } catch (e) { console.error('E:fit', e.message); } }
+  try { placeLines(); } catch (e) { console.error('E:lines', e.message); } try { legendFor(null); } catch (e) { console.error('E:legend', e.message); }
 }
 function fitRange(close) {
   const back = tf === 5 ? 6 * 60 : tf === 60 ? 40 * 60 : 150 * 60, now = Math.floor(Date.now() / 1000);

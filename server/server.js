@@ -31,7 +31,7 @@ async function pollCandles() {
 async function pollKalshi() {
   try {
     const ms = (await j(`${K}/markets?series_ticker=${SERIES}&status=open`)).markets.sort((a, b) => a.close_time < b.close_time ? -1 : 1);
-    const m = ms[0];
+    const m = ms.find(x => Date.parse(x.close_time) > Date.now()) || null;
     if (m) S.market = { ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time,
       yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars,
       last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title };
