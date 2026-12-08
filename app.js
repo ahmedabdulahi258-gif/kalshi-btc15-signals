@@ -41,9 +41,20 @@ function ingest(id, tMs, px, sz, makerSide, isLive) {
   applyTrade(c5, 5, tMs, px, sz, takerBuy); applyTrade(c1, 60, tMs, px, sz, takerBuy);
   flow.push([tMs, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   tape.push([tMs, px, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
+  if (isLive) scheduleBars();
   if (tMs < earliestFlowT) earliestFlowT = tMs;
   if (tMs >= lastTradeT) { lastTradeT = tMs; spot = px; if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
   dirty = true;
+}
+let barsQueued = false, lastBarDraw = 0;
+function scheduleBars() { // ~8 fps max, driven by each live trade tick
+  if (barsQueued) return; barsQueued = true;
+  const wait = Math.max(0, 125 - (performance.now() - lastBarDraw));
+  setTimeout(() => { barsQueued = false; lastBarDraw = performance.now(); try { drawBars(); } catch (e) {} }, wait);
+}
+function drawBars() {
+  setBar('p1', pressure(30e3)?.buy ?? null); setBar('p5', pressure(300e3)?.buy ?? null);
+  setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
 }
 function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
 
@@ -227,7 +238,7 @@ let lastSig = null;
 function ui() {
   const nowS = nowEx;
   $('kSpot').textContent = fmtP(spot);
-  setBar('p1', pressure(60e3)?.buy ?? null); setBar('p5', pressure(300e3)?.buy ?? null);
+  setBar('p1', pressure(30e3)?.buy ?? null); setBar('p5', pressure(300e3)?.buy ?? null);
   setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
   const m = K && K.market, sc = $('signal'), main = $('sigMain');
   const fresh = K && kAge() < 60;
@@ -239,7 +250,7 @@ function ui() {
   $('kProg').style.width = Math.min(100, Math.max(0, (1 - left / total) * 100)) + '%';
   $('kYes').textContent = m.yesAsk ? Math.round(m.yesAsk * 100) + '¢' : '—'; $('kNo').textContent = m.noAsk ? Math.round(m.noAsk * 100) + '¢' : '—';
   if (spot && m.strike) { const d = spot - m.strike; $('kDist').textContent = (d >= 0 ? '▲ ' : '▼ ') + fmt0(d) + (d >= 0 ? ' above' : ' below') + ' strike'; $('kDist').style.color = d >= 0 ? '#22c55e' : '#ef4444'; }
-  const sg = Model.signal({ spot, strike: m.strike, minsLeft: left, sigma: sigmaNow() ?? K.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure(60e3)?.buy ?? null });
+  const sg = Model.signal({ spot, strike: m.strike, minsLeft: left, sigma: sigmaNow() ?? K.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure(30e3)?.buy ?? null });
   lastSig = sg;
   updateFlipBox(sg, m, left);
   if (sg.pUp != null) $('kModel').textContent = `Model: ${(sg.pUp * 100).toFixed(0)}% up · Kalshi YES ${Math.round(m.yesAsk * 100)}% (ask)`;
