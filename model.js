@@ -48,6 +48,8 @@
     if (minsLeft < 0.75) return { ...out, call: 'NO EDGE', conf: null, reason: `${base}; too close to settlement to call. Model ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)}.` };
     // COIN FLIP: model can't separate the sides (45-55%)
     if (pUp > 0.45 && pUp < 0.55) return { ...out, call: 'COIN FLIP', conf: null, reason: `${base}; model is ${(pUp * 100).toFixed(0)}% up / ${((1 - pUp) * 100).toFixed(0)}% down — price is sitting on the strike, a coin flip. Don't enter this round.` };
+    const big = Math.max(eUp, eDn);
+    if (big >= 0.25 && pLead >= 0.5 && Math.abs(pUp - kUp) >= 0.25) return { ...out, call: 'COIN FLIP', conf: null, reason: `${base}; model ${(pUp * 100).toFixed(0)}% up but Kalshi prices it ${kv(kUp)} — a ${(big * 100).toFixed(0)}-pt disagreement usually means the model is missing something (momentum / price-source gap). Don't enter this round.` };
     if (eUp >= EDGE && pUp >= MINP && eUp >= eDn) return { ...out, call: 'UP', conf: pUp, reason: `${base}; model says ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)} (edge +${(eUp * 100).toFixed(0)} pts)${flow('UP')}` };
     if (eDn >= EDGE && 1 - pUp >= MINP) return { ...out, call: 'DOWN', conf: 1 - pUp, reason: `${base}; model says ${((1 - pUp) * 100).toFixed(0)}% down vs Kalshi ${kv(kDn)} (edge +${(eDn * 100).toFixed(0)} pts)${flow('DOWN')}` };
     // Flip-prone and priced fairly: also treat as don't-enter

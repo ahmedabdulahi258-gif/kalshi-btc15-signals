@@ -158,7 +158,7 @@ function barsFor(frame) {
     }
     src = [...m.values()];
   }
-  src = src.filter(c => c.o != null && isFinite(c.h) && isFinite(c.l)).sort((a, b) => a.t - b.t);
+  src = src.filter(c => c.o != null && c.c != null && isFinite(c.h) && isFinite(c.l) && isFinite(c.o) && isFinite(c.c)).sort((a, b) => a.t - b.t);
   const cut = frame === 5 ? 700 : frame === 60 ? 300 : 120; return src.slice(-cut);
 }
 const flowFrom1m = () => isFinite(earliestFlowT) ? Math.ceil(earliestFlowT / 60000) * 60 : Infinity;
@@ -259,7 +259,7 @@ function history() {
 }
 
 // ---------------- boot ----------------
-function tick() { if (dirty) { dirty = false; try { render(); } catch (e) { console.error(e); } } ui(); }
+function tick() { if (dirty) { dirty = false; try { render(); } catch (e) { console.error(e && e.stack || e); } } ui(); }
 async function boot() {
   initChart(); connect(); kPoll();
   await loadCandles(); backfillTrades(14, 18 * 60e3);

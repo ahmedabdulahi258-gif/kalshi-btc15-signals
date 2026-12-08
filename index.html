@@ -57,11 +57,11 @@
 
 <section class="card about">
   <b>How it works</b>
-  <p>Model: P(up) = Φ( ln(BTC ÷ strike) ÷ (σ·√T) ), where σ is recent 1‑minute BTC volatility and T is the time left (adjusted because Kalshi settles on a 60‑second average). It is shrunk 8% toward 50/50 for model risk and compared with Kalshi's ask price. <b>ENTER UP/DOWN</b> only when the model favors a side ≥60% <i>and</i> beats Kalshi's price by ≥6 points. <b>COIN FLIP</b> when the model is 45–55% (or too flip‑prone to call). <b>FLIP LIKELY</b> appears when the leader is under 70% or most recent trades are pushing against it.</p>
+  <p>Model: P(up) = Φ( ln(BTC ÷ strike) ÷ (σ·√T) ), where σ is recent 1‑minute BTC volatility and T is the time left (adjusted because Kalshi settles on a 60‑second average). It is shrunk 8% toward 50/50 for model risk and compared with Kalshi's ask price. <b>ENTER UP/DOWN</b> only when the model favors a side ≥60% <i>and</i> beats Kalshi's price by ≥6 points. <b>COIN FLIP</b> when the model is 45–55%, too flip‑prone to call, or disagrees with Kalshi by 25+ points (usually the model is missing something). <b>FLIP LIKELY</b> appears when the leader is under 70% or most recent trades are pushing against it.</p>
   <p class="disc"><b>Informational only — not financial advice.</b> This site does not place trades and has no Kalshi login. Spot price is Coinbase; Kalshi settles on CF Benchmarks' BRTI, so small differences are normal. Past accuracy doesn't predict future results; prediction markets can lose money.</p>
 </section>
 </main>
 <script src="lwc.js"></script>
-<script src="model.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="model.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body></html>
