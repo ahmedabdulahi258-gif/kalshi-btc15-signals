@@ -4,3 +4,7 @@ server/tunnel.log
 node_modules
 screenshot*.png
 server/datarepo
+server/datarepo/
+server/guide_state.json
+server/market_cache.json
+server/*.log

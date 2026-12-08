@@ -1,31 +1,30 @@
 #!/bin/bash
-# Keeps relay server + publisher alive. Start with: setsid nohup ./run.sh &
-# Watchdog: every 15s checks /health and data freshness; restarts a hung process.
+# Supervisor: server and publisher each run in their own restart loop. A watchdog restarts a HUNG
+# process (health endpoint dead, or published data stale). Start: setsid nohup ./run.sh &
 cd "$(dirname "$0")"
-loop() { while true; do "$@"; sleep 3; done; }
-loop env PORT=8799 node server/server.js >> server/server.log 2>&1 &
-loop node server/publisher.js >> server/publisher.log 2>&1 &
+NODE=/usr/local/lib/nodejs/node
+server_loop() { while true; do echo "$(date -u +%FT%TZ) supervisor: starting server" >> server/server.log; PORT=8799 $NODE server/server.js >> server/server.log 2>&1; echo "$(date -u +%FT%TZ) supervisor: server exited ($?), restarting in 2s" >> server/server.log; sleep 2; done; }
+publisher_loop() { while true; do echo "$(date -u +%FT%TZ) supervisor: starting publisher" >> server/publisher.log; $NODE server/publisher.js >> server/publisher.log 2>&1; echo "$(date -u +%FT%TZ) supervisor: publisher exited ($?), restarting in 2s" >> server/publisher.log; sleep 2; done; }
+kill_exact() { for p in $(pgrep -f "^$NODE $1\$"); do kill "$p"; done; }
 watchdog() {
   while true; do
     sleep 15
-    if ! curl -sf -m 8 http://127.0.0.1:8799/health >/dev/null; then
-      echo "$(date -u +%FT%TZ) watchdog: server not responding, restarting" >> server/server.log
-      pkill -f "^/usr/local/lib/nodejs/node server/server.js"
-    else
-      # server alive but Kalshi data stale > 90s => restart server
-      age=$(curl -s -m 8 http://127.0.0.1:8799/api/state | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(Math.round((Date.now()-j.kalshiAt)/1000))}catch(e){console.log(0)}})')
-      if [ "${age:-0}" -gt 90 ]; then
-        echo "$(date -u +%FT%TZ) watchdog: kalshi data ${age}s old, restarting server" >> server/server.log
-        pkill -f "^/usr/local/lib/nodejs/node server/server.js"
-      fi
+    # 1) server process missing?
+    if ! pgrep -f "^$NODE server/server.js\$" >/dev/null; then echo "$(date -u +%FT%TZ) watchdog: server process missing (loop will restart it)" >> server/server.log; fi
+    # 2) server hung? health must answer within 6s
+    if pgrep -f "^$NODE server/server.js\$" >/dev/null && ! curl -s -f -m 6 http://127.0.0.1:8799/health >/dev/null; then
+      echo "$(date -u +%FT%TZ) watchdog: server health check failed, restarting server" >> server/server.log
+      kill_exact "server/server.js"
     fi
-    # publisher: newest local slot file older than 120s => restart publisher
+    # 3) publisher hung? local newest slot file older than 60s
     newest=$(ls -t server/datarepo/s/*.json 2>/dev/null | head -1)
-    if [ -n "$newest" ] && [ $(( $(date +%s) - $(stat -c %Y "$newest") )) -gt 120 ]; then
-      echo "$(date -u +%FT%TZ) watchdog: publisher stale, restarting" >> server/publisher.log
-      pkill -f "^/usr/local/lib/nodejs/node server/publisher.js"
+    if [ -n "$newest" ]; then
+      age=$(( $(date +%s) - $(stat -c %Y "$newest") ))
+      if [ "$age" -gt 60 ]; then echo "$(date -u +%FT%TZ) watchdog: publisher stale ${age}s, restarting publisher" >> server/publisher.log; kill_exact "server/publisher.js"; fi
     fi
   done
 }
+server_loop &
+publisher_loop &
 watchdog &
 wait

@@ -69,7 +69,13 @@ function currentSignal() {
   return M.signal({ spot: S.spot, strike: m.strike, minsLeft: (Date.parse(m.close) - Date.now()) / 60e3, sigma: S.sigma,
     yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure() });
 }
-const GG = Guide.create();
+const GG_FILE = path.join(__dirname, 'guide_state.json');
+let GG = Guide.create();
+try { const g = JSON.parse(fs.readFileSync(GG_FILE, 'utf8')); if (g && g.ticker) GG = Object.assign(Guide.create(), g); } catch (e) {}
+let ggSaved = '';
+setInterval(() => { try { const j = JSON.stringify(GG); if (j !== ggSaved) { fs.writeFileSync(GG_FILE, j); ggSaved = j; } } catch (e) {} }, 2000);
+process.on('uncaughtException', e => { log('uncaughtException ' + (e && e.stack || e)); process.exit(1); });
+process.on('unhandledRejection', e => { log('unhandledRejection ' + (e && e.stack || e)); });
 const pressObj = () => ({ live: pressureW(10e3), m1: pressureW(60e3), m3: pressureW(180e3), book: S.book });
 function c5FromTrades() { // 5s bars from stored trades [t, sell, buy, px]
   const m = new Map();
@@ -167,7 +173,7 @@ if (require.main === module) {
     r.writeHead(404, h); r.end('{}');
   }).listen(PORT, '127.0.0.1', () => log('signals server on ' + PORT));
   ws(); pollCandles(); pollBook(); setInterval(pollBook, 5000);
-  setInterval(guideTick, 1000); setInterval(pollCandles, 30e3);
-  (async function l() { await pollKalshi(); logger(); setTimeout(l, 3000); })();
-  setInterval(() => { logger(); settle(); }, 5000);
+  setInterval(() => { try { guideTick(); } catch (e) { log('guideTick ' + (e && e.stack || e)); } }, 1000); setInterval(pollCandles, 30e3);
+  (async function l() { try { await pollKalshi(); logger(); } catch (e) { log('poll loop ' + (e && e.stack || e)); } setTimeout(l, 3000); })();
+  setInterval(() => { try { logger(); settle(); } catch (e) { log('logger ' + (e && e.stack || e)); } }, 5000);
 }

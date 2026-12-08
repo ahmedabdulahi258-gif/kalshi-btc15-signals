@@ -276,7 +276,6 @@ function ui() {
   if (sg.pUp != null) $('kModel').textContent = `Model: ${(sg.pUp * 100).toFixed(0)}% up · Kalshi YES ${Math.round(m.yesAsk * 100)}% (ask)`;
   const flip = $('sigFlip'), conf = $('sigConf');
   if (!m.strike) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR STRIKE'; $('sigReason').textContent = 'Kalshi hasn\'t published this round\'s target price yet.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
-  if (!fresh) { sc.className = 'card sig wait'; main.textContent = 'PAUSED — ODDS OFFLINE'; $('sigReason').textContent = 'Kalshi odds are stale or unavailable, so no signal. BTC price & chart below are still live.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
   if (left <= 0) { sc.className = 'card sig wait'; main.textContent = 'ROUND SETTLING…'; $('sigReason').textContent = 'Waiting for the next 15‑minute round.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
   // ---------- guidance state machine ----------
   const sim = new URLSearchParams(location.search).get('sim');
@@ -294,6 +293,14 @@ function ui() {
   let reason = sg.reason + (sg.flipWarn && sg.call !== 'COIN FLIP' ? ' · Flip risk: ' + sg.flipWarn + '.' : '');
   if (lastCf && ['ENTER', 'HOLD'].includes(gv.state) && gv.side) { const r = gv.side === 'UP' ? lastCf.reasonUp : lastCf.reasonDn; if (r) reason = r.charAt(0).toUpperCase() + r.slice(1) + '.'; }
   else if (lastCf && gv.state === 'NONE' && (sg.call === 'UP' || sg.call === 'DOWN')) reason = 'Chart/pressure confluence not confirmed — ' + reason;
+  const oddsAge = kAge();
+  if (oddsAge != null && oddsAge >= 60) {
+    const note = `⚠ Kalshi odds stale · ${Math.round(oddsAge)}s old`;
+    if (oddsAge >= 90 && gv.state !== 'LOCKED') {
+      sc.className = 'card sig wait'; main.textContent = 'PAUSED — ODDS OFFLINE';
+      reason = 'Kalshi odds are stale, so no new signal. BTC price & chart below are still live. ' + note;
+    } else reason = note + (gv.state === 'LOCKED' ? ' — lock still shown from BTC price, chart and pressure' : ' — signal shown from BTC price, chart and pressure') + '. ' + reason;
+  }
   $('sigReason').textContent = reason;
   const e = (K.history || []).find(x => x.ticker === m.ticker);
   $('sigLogged').textContent = e ? `Tracker logged this round at ${hhmmss(Date.parse(e.time))}: ${e.call === 'UP' || e.call === 'DOWN' ? 'ENTER ' + e.call : e.call + ' (skip)'}` : 'Tracker has not logged a call for this round yet.';
