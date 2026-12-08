@@ -58,7 +58,9 @@ function drawBars() {
 }
 function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
 
-async function jget(u, hdr) { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return hdr ? [await r.json(), r.headers] : r.json(); }
+// fetch with a hard timeout (a hung connection after phone sleep / network switch / VM pause must never block polling)
+function fetchT(u, ms = 6000, o = {}) { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); return fetch(u, { cache: 'no-store', ...o, signal: c.signal }).finally(() => clearTimeout(t)); }
+async function jget(u, hdr) { const r = await fetchT(u, 10000); if (!r.ok) throw new Error(r.status); return hdr ? [await r.json(), r.headers] : r.json(); }
 async function loadCandles() {
   try {
     const r = await jget(CB + '/products/BTC-USD/candles?granularity=60'); // newest first [t,lo,hi,o,c,v]
@@ -117,7 +119,7 @@ const nowEx = () => Date.now() + exOff;                     // exchange-synced c
 const kAge = () => K ? (nowEx() - K.kalshiAt) / 1000 : null; // seconds since the relay last read Kalshi
 const LS_K = 'btc15_lastK';
 try { const c = JSON.parse(localStorage.getItem(LS_K) || 'null'); if (c && c.market) { K = c; kMode = 'cached'; } } catch (e) {}
-let kSrc = 'relay', directAt = 0, directBusy = false, directFails = 0;
+let kBusyAt = 0, kSrc = 'relay', directAt = 0, directBusy = false, directFails = 0;
 function acceptK(j, slot) {
   if (!j) return;
   // never replace a known market with a blank one while the known round is still running
@@ -132,12 +134,12 @@ function acceptK(j, slot) {
 // Source #2 (independent of the box): Kalshi's public API read straight from the browser through the keyless r.jina.ai reader (CORS-enabled).
 const mkViewC = m => ({ ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time, yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars, last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title, status: m.status });
 async function directPoll() {
-  if (directBusy || Date.now() - directAt < 5000 + Math.min(directFails, 6) * 5000) return;
+  if (directBusy && Date.now() - directAt < 15000) return;
+  if (Date.now() - directAt < 5000 + Math.min(directFails, 6) * 5000) return;
   directBusy = true; directAt = Date.now();
   try {
     const u = 'https://api.elections.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100&_=' + Date.now();
-    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 8000);
-    const t = await (await fetch('https://r.jina.ai/' + u, { cache: 'no-store', signal: ctl.signal })).text(); clearTimeout(to);
+    const t = await (await fetchT('https://r.jina.ai/' + u, 8000)).text();
     const d = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)), now = nowEx();
     const ms = (d.markets || []).filter(x => x.close_time && Date.parse(x.close_time) > now).sort((x, y) => Date.parse(x.close_time) - Date.parse(y.close_time));
     const m = ms.find(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time)) || ms[0];
@@ -150,19 +152,19 @@ async function directPoll() {
   directBusy = false;
 }
 async function kPoll() { // newest immutable 4s-slot files (each URL is fetched fresh; slots not yet published are skipped)
-  if (kBusy) return; kBusy = true;
+  if (kBusy && Date.now() - kBusyAt < 15000) return; kBusy = true; kBusyAt = Date.now();
   try {
     const top = Math.floor((Date.now() - 4000) / 4000);   // box clock ~ real clock; search a wide window so clock skew / slow publishes don't blank the page
     const tries = []; for (let i = 0; i < 12; i++) tries.push(top - i);
-    const res = await Promise.all(tries.map(s => fetch(RAW + s + '.json', { cache: 'no-store' }).then(r => r.ok ? r.json().then(j => [s, j]) : null).catch(() => null)));
+    const res = await Promise.all(tries.map(s => fetchT(RAW + s + '.json', 6000).then(r => r.ok ? r.json().then(j => [s, j]) : null).catch(() => null)));
     const best = res.filter(Boolean).sort((x, y) => y[0] - x[0])[0];
     if (best) acceptK(best[1], best[0]);
     else if (!K || !K.market) {
       // fallback: ask GitHub's API which slot files exist (CORS ok; rate-limited so only when we have nothing)
       try {
-        const l = await (await fetch('https://api.github.com/repos/ahmedabdulahi258-gif/kalshi-btc15-signals/contents/s?ref=data', { cache: 'no-store' })).json();
+        const l = await (await fetchT('https://api.github.com/repos/ahmedabdulahi258-gif/kalshi-btc15-signals/contents/s?ref=data', 6000)).json();
         const slots = l.map(x => +x.name.replace('.json', '')).filter(Boolean).sort((a, b) => b - a);
-        if (slots.length) { const r = await fetch(RAW + slots[0] + '.json', { cache: 'no-store' }); if (r.ok) acceptK(await r.json(), slots[0]); }
+        if (slots.length) { const r = await fetchT(RAW + slots[0] + '.json', 6000); if (r.ok) acceptK(await r.json(), slots[0]); }
       } catch (e) {}
     }
     if (!best && K && kSlot && kSlot < top - 40) kMode = 'stale';
@@ -171,6 +173,12 @@ async function kPoll() { // newest immutable 4s-slot files (each URL is fetched 
   kBusy = false; setStatus();
 }
 setInterval(kPoll, 3000);
+setInterval(() => { try { const ag = kAge(); if (ag == null || ag > 12) directPoll(); } catch (e) {} }, 3000);   // independent of kPoll so a stuck relay read can't block the direct source
+function wake() { kBusy = false; directBusy = false; directAt = 0; try { kPoll(); directPoll(); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+window.addEventListener('online', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
+// last resort: odds stale for 2+ minutes in a visible tab => reload once per 3 minutes (clears dead connections)
+setInterval(() => { try { const ag = kAge(); if (!document.hidden && ag != null && ag > 120) { const last = +(sessionStorage.getItem('btc15_rl') || 0); if (Date.now() - last > 180000) { sessionStorage.setItem('btc15_rl', Date.now()); location.reload(); } } } catch (e) {} }, 10000);
 
 function setStatus() {
   const w = $('stWs'), k = $('stK');
