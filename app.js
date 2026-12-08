@@ -332,26 +332,27 @@ function atr(b, n = 14) { let s = 0, k = 0; for (let i = Math.max(1, b.length - 
 function computeZones() {
   const all = barsFor(tf), cfg = ZN[tf], b = all.slice(-cfg.look), n = b.length;
   curZones = []; nextDem = nextSup = null; if (n < 12 || spot == null) { drawZones(); zonePanel(); return; }
-  const a = atr(b), hgt = Math.max(a * 0.45, spot * 0.00015), K_ = cfg.swing;
+  const a = atr(b), hgt = Math.max(a * (tf === 5 ? 0.18 : tf === 60 ? 0.26 : 0.32), spot * 0.00006), K_ = cfg.swing;
   const cands = [];
   for (let i = K_; i < n; i++) {
     const lo = b[i].l, hi = b[i].h; let isLo = true, isHi = true;
     for (let j = Math.max(0, i - K_); j < Math.min(n, i + K_ + 1); j++) { if (j === i) continue; if (b[j].l < lo) isLo = false; if (b[j].h > hi) isHi = false; }
     if (isLo && i < n - 1) { // demand: base at swing low
-      const top = Math.min(Math.max(b[i].o, b[i].c), lo + hgt * 1.6);
-      cands.push({ type: 'demand', bot: lo, top: Math.max(top, lo + hgt * 0.5), i, t: b[i].t, touches: 1 });
+      cands.push({ type: 'demand', bot: lo, top: lo + hgt, i, t: b[i].t, touches: 1 });
     }
     if (isHi && i < n - 1) {
-      const bot = Math.max(Math.min(b[i].o, b[i].c), hi - hgt * 1.6);
-      cands.push({ type: 'supply', top: hi, bot: Math.min(bot, hi - hgt * 0.5), i, t: b[i].t, touches: 1 });
+      cands.push({ type: 'supply', top: hi, bot: hi - hgt, i, t: b[i].t, touches: 1 });
     }
   }
-  // merge overlapping same-type zones
-  const merged = [];
-  for (const z of cands.sort((x, y) => x.bot - y.bot)) {
-    const m = merged.find(q => q.type === z.type && z.bot <= q.top && z.top >= q.bot);
-    if (m) { m.bot = Math.min(m.bot, z.bot); m.top = Math.max(m.top, z.top); m.touches++; if (z.i > m.i) { m.i = z.i; m.t = z.t; } }
-    else merged.push({ ...z });
+  const merged = cands.map(z => ({ ...z }));
+  // collapse near-duplicate same-type zones (keep the most recent), never widening bands
+  {
+    const keep = [];
+    for (const z of merged.sort((x, y) => y.i - x.i)) {
+      const dup = keep.find(q => q.type === z.type && z.bot <= q.top + hgt * 0.6 && q.bot <= z.top + hgt * 0.6);
+      if (dup) dup.touches++; else keep.push(z);
+    }
+    merged.length = 0; merged.push(...keep);
   }
   // buy/sell volume inside zone from per-trade price bins (taker side); touches & tested after formation
   const flowFrom = flowFrom1m();
@@ -381,8 +382,10 @@ function computeZones() {
   }
   // keep the strongest few per side near price
   const near = (z) => Math.abs((z.bot + z.top) / 2 - spot) <= spot * 0.012;
-  const pick = type => zones.filter(z => z.type === type && near(z)).sort((x, y) => y.strength - x.strength).slice(0, 4);
-  curZones = [...pick('demand'), ...pick('supply')];
+  const overlaps = (x, y) => x.bot <= y.top + a * 0.15 && y.bot <= x.top + a * 0.15;
+  const extra = (type, nx) => zones.filter(z => z.type === type && near(z) && z !== nx && !overlaps(z, nx || { bot: Infinity, top: -Infinity }))
+    .filter(z => !(nextDem && overlaps(z, nextDem)) && !(nextSup && overlaps(z, nextSup)))
+    .sort((x, y) => y.strength - x.strength)[0];
   // next predicted: nearest untested zone below (demand) / above (supply); rank by strength within reach
   const pickNext = type => {
     const pool = zones.filter(z => z.type === type && (type === 'demand' ? z.bot < spot : z.top > spot));
@@ -396,6 +399,8 @@ function computeZones() {
     return best;
   };
   nextDem = pickNext('demand'); nextSup = pickNext('supply');
+  curZones = [nextDem, nextSup, extra('demand', nextDem), extra('supply', nextSup)].filter(Boolean);
+  curZones = curZones.filter((z, i) => curZones.indexOf(z) === i);
   for (const z of curZones) z.next = false; for (const z of [nextDem, nextSup]) if (z) { z.next = true; if (!curZones.includes(z)) curZones.push(z); }
   drawZones(); zonePanel();
 }
@@ -406,28 +411,44 @@ function drawZones() {
   if (!zonesOn) return;
   let pw = 60; try { pw = chart.priceScale('right').width(); } catch (e) {}
   const plotR = W - pw, ts = chart.timeScale();
+  drawProfile(x, plotR);
   for (const z of curZones) {
     const y1 = candleS.priceToCoordinate(z.top), y2 = candleS.priceToCoordinate(z.bot);
     if (y1 == null || y2 == null) continue;
     let x0 = ts.timeToCoordinate(z.t); if (x0 == null || x0 < 0) x0 = 0; if (x0 > plotR) continue;
     const dem = z.type === 'demand', col = dem ? '34,197,94' : '239,68,68';
     const top = Math.min(y1, y2), hgt = Math.max(3, Math.abs(y2 - y1));
-    x.fillStyle = `rgba(${col},${z.next ? 0.34 : 0.20})`; x.fillRect(x0, top, plotR - x0, hgt);
-    x.strokeStyle = `rgba(${col},${z.next ? 0.95 : 0.55})`; x.lineWidth = z.next ? 1.6 : 1; x.setLineDash(z.next ? [] : [4, 3]);
-    x.strokeRect(x0 + 0.5, top + 0.5, plotR - x0 - 1, hgt - 1); x.setLineDash([]);
+    const zEnd = Math.max(x0 + 10, plotR - profileW() - 14);
+    x.fillStyle = `rgba(${col},${z.next ? 0.16 : 0.09})`; x.fillRect(x0, top, zEnd - x0, hgt);
+    x.strokeStyle = `rgba(${col},${z.next ? 0.85 : 0.45})`; x.lineWidth = 1; x.setLineDash(z.next ? [] : [4, 3]);
+    x.strokeRect(x0 + 0.5, top + 0.5, zEnd - x0 - 1, hgt - 1); x.setLineDash([]);
+  }
+  drawZoneLabels(x, plotR);
+}
+function drawZoneLabels(x, plotR) {
+  const zEnd = Math.max(10, plotR - profileW() - 14), placed = [];
+  for (const z of curZones) {
+    const y1 = candleS.priceToCoordinate(z.top), y2 = candleS.priceToCoordinate(z.bot);
+    if (y1 == null || y2 == null) continue;
+    const dem = z.type === 'demand', col = dem ? '34,197,94' : '239,68,68';
+    const mid = (Math.min(y1, y2) + Math.max(y1, y2)) / 2;
     const lbl = (z.next ? (dem ? 'NEXT DEMAND ' : 'NEXT SUPPLY ') : (dem ? 'Demand ' : 'Supply ')) + '$' + Math.round(z.bot).toLocaleString() + '–' + Math.round(z.top).toLocaleString();
     x.font = (z.next ? 'bold ' : '') + '10px -apple-system,sans-serif'; x.textBaseline = 'middle';
-    const tw = x.measureText(lbl).width + 8, lx = Math.min(plotR - tw - 2, Math.max(x0 + 3, 3));
-    x.fillStyle = 'rgba(11,15,23,.78)'; x.fillRect(lx, top + hgt / 2 - 7, tw, 14);
-    x.fillStyle = `rgb(${col})`; x.fillText(lbl, lx + 4, top + hgt / 2 + 0.5);
+    const tw = x.measureText(lbl).width + 8, lx = Math.max(3, zEnd - tw - 2);
+    let ly = dem ? mid + 9 : mid - 9;   // demand label just below band, supply just above
+    for (let guard = 0; guard < 6 && placed.some(p => Math.abs(p.y - ly) < 14 && lx < p.r && p.l < lx + tw); guard++) ly += dem ? 14 : -14;
+    placed.push({ y: ly, l: lx, r: lx + tw });
+    x.fillStyle = 'rgba(11,15,23,.82)'; x.fillRect(lx, ly - 7, tw, 14);
+    x.fillStyle = `rgb(${col})`; x.fillText(lbl, lx + 4, ly + 0.5);
   }
-  drawProfile(x, plotR);
 }
+let lastProfileW = 0;
+function profileW() { return lastProfileW; }
 function drawProfile(x, plotR) {
   if (!zonesOn || !tape.length) return;
   const cut = Date.now() - 30 * 60e3, bins = new Map(); let mx = 0;
   for (const [t, p, b, s] of tape) { if (t < cut) continue; const k = Math.round(p / BIN); const e = bins.get(k) || [0, 0]; e[0] += b; e[1] += s; bins.set(k, e); mx = Math.max(mx, e[0] + e[1]); }
-  if (!mx) return; const maxW = Math.min(48, plotR * 0.15);
+  if (!mx) { lastProfileW = 0; return; } const maxW = Math.min(48, plotR * 0.15); lastProfileW = maxW;
   for (const [k, [b, s]] of bins) {
     const ya = candleS.priceToCoordinate(k * BIN + BIN / 2), yb = candleS.priceToCoordinate(k * BIN - BIN / 2);
     if (ya == null || yb == null) continue; const top = Math.min(ya, yb), h = Math.max(1, Math.abs(yb - ya) - 1);
@@ -449,7 +470,7 @@ function zonePanel() {
   $('zpTf').textContent = tf === 5 ? '5s' : tf === 60 ? '1m' : '3m';
   $('zDem').innerHTML = zoneText(nextDem, 'demand'); $('zSup').innerHTML = zoneText(nextSup, 'supply');
 }
-$('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('on', zonesOn); drawZones(); });
+$('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('on', zonesOn); e.currentTarget.textContent = zonesOn ? 'Zones: ON' : 'Zones: OFF'; drawZones(); });
 setInterval(() => { try { computeZones(); } catch (e) { console.error('E:zones', e.message); } }, 2000);
 setInterval(() => { if (zonesOn) drawZones(); }, 500);
 })();
