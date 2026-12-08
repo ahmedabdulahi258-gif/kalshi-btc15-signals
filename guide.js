@@ -7,7 +7,7 @@
     exitP: 0.52, exitFlip: 0.40, exitPressure: 0.65,                 // EXIT: entered-side P < 52%, flip chance > 40%, or opposite pressure >= 65% near strike
     tpPrice: 0.90
   };
-  function create() { return { ticker: null, entered: null, entryPrice: null, entryTime: null, exited: false, locked: null, lockedSide: null, lockSince: null, lockBroken: false, log: [], state: null }; }
+  function create() { return { ticker: null, entered: null, entryPrice: null, entryTime: null, exited: false, locked: null, lockedSide: null, candCall: null, candSince: null, lockSince: null, lockBroken: false, log: [], state: null }; }
   function push(G, state, reason, t) { G.log.push({ t, state, reason }); if (G.log.length > 40) G.log.shift(); }
   // o: { ticker, now, sg (model output), left (min), liveBuy (0..1 buy share last 10s), yesBid, yesAsk, noBid, noAsk, fresh }
   function step(G, o) {
@@ -31,9 +31,13 @@
         push(G, 'LOCK LOST', `Lock lost: ${leader !== G.lockedSide ? 'price crossed the strike' : 'model confidence dropped to ' + (pRawLead * 100).toFixed(0) + '% / flip ' + (flip * 100).toFixed(0) + '%'}`, now); }
     }
     // ---- ENTER ----
-    if (!G.entered && !G.locked && (sg.call === 'UP' || sg.call === 'DOWN') && o.left > 0.75) {
-      G.entered = sg.call; G.entryTime = now; G.entryPrice = sg.call === 'UP' ? o.yesAsk : o.noAsk;
-      push(G, 'ENTER ' + SIDE(sg.call), `Suggested entry ${SIDE(sg.call)} at ${G.entryPrice != null ? Math.round(G.entryPrice * 100) + '¢' : '—'} (Kalshi ask)`, now);
+    // ENTER comes from the confluence score (chart + pressure + zones/edge), and must hold for 5s
+    const cc = o.confluenceCall || null;
+    if (cc !== G.candCall) { G.candCall = cc; G.candSince = now; }
+    const held = cc && G.candSince != null && now - G.candSince >= 5000;
+    if (!G.entered && !G.locked && held && o.left > 0.75) {
+      G.entered = cc; G.entryTime = now; G.entryPrice = cc === 'UP' ? o.yesAsk : o.noAsk;
+      push(G, 'ENTER ' + SIDE(cc), `Suggested entry ${SIDE(cc)} at ${G.entryPrice != null ? Math.round(G.entryPrice * 100) + '¢' : '—'} (Kalshi ask)${o.confluenceReason ? ' — ' + o.confluenceReason : ''}`, now);
     }
     // ---- EXIT ----
     let exitReason = null, tp = false;
@@ -46,6 +50,7 @@
       else if (crossed) exitReason = `BTC crossed back ${e === 'UP' ? 'below' : 'above'} the strike`;
       else if (pSide < TH.exitP) exitReason = `model for ${SIDE(e)} fell to ${(pSide * 100).toFixed(0)}%`;
       else if (flip > TH.exitFlip && leader === e) exitReason = `flip chance rose to ${(flip * 100).toFixed(0)}%`;
+      else if (o.pressureFlip && o.chartBreak) exitReason = `pressure bars flipped hard against ${SIDE(e)} and the chart trend broke`;
       else if (opp >= TH.exitPressure && nearStrike) exitReason = `${(opp * 100).toFixed(0)}% of LIVE trades are against ${SIDE(e)} and price is near the strike`;
       if (exitReason) { G.exited = true; push(G, 'EXIT ' + SIDE(e), 'EXIT ' + SIDE(e) + ' NOW: ' + exitReason, now); }
       else {

@@ -2,7 +2,7 @@
 // Role: (1) relay Kalshi public market data to the browser with CORS (Kalshi blocks browser CORS),
 //       (2) log signals + settle them for the history/accuracy table.
 const fs = require('fs'), http = require('http'), path = require('path');
-const M = require('../model.js'), Guide = require('../guide.js');
+const M = require('../model.js'), Guide = require('../guide.js'), Confluence = require('../confluence.js'), CI = require('../confl_inputs.js');
 const K = 'https://api.elections.kalshi.com/trade-api/v2', SERIES = 'KXBTC15M', PORT = +process.env.PORT || 8799;
 const HIST = path.join(__dirname, 'history.json');
 const log = m => console.log(new Date().toISOString(), m);
@@ -10,7 +10,7 @@ const j = async u => { const r = await fetch(u, { headers: { 'User-Agent': 'btc1
 
 let H = fs.existsSync(HIST) ? JSON.parse(fs.readFileSync(HIST)) : { entries: [] };
 const saveH = () => { H.entries = H.entries.slice(0, 300); fs.writeFileSync(HIST, JSON.stringify(H)); };
-const S = { market: null, kalshiAt: 0, spot: null, sigma: null, closes: [], trades: [] };
+const S = { market: null, kalshiAt: 0, spot: null, sigma: null, closes: [], trades: [], c1: [], book: null, bookAt: 0 };
 
 // ---- Coinbase trade stream (taker-side pressure for the logged reasons) ----
 function ws() {
@@ -18,8 +18,8 @@ function ws() {
   w.onopen = () => w.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD'], channels: ['matches'] }));
   w.onmessage = e => { const m = JSON.parse(e.data); if (m.type === 'match' || m.type === 'last_match') {
     const t = Date.parse(m.time), sz = +m.size, px = +m.price; S.spot = px;
-    S.trades.push([t, m.side === 'buy' ? 0 : sz, m.side === 'buy' ? sz : 0]); // maker 'buy' => taker SOLD
-    const cut = Date.now() - 120e3; while (S.trades.length && S.trades[0][0] < cut) S.trades.shift(); } };
+    S.trades.push([t, m.side === 'buy' ? 0 : sz, m.side === 'buy' ? sz : 0, px]); // maker 'buy' => taker SOLD
+    const cut = Date.now() - 240e3; while (S.trades.length && S.trades[0][0] < cut) S.trades.shift(); } };
   w.onclose = () => setTimeout(ws, 2000); w.onerror = () => { try { w.close() } catch (e) {} };
 }
 const pressureW = ms => { const c = Date.now() - ms; let b = 0, s = 0; for (const t of S.trades) if (t[0] >= c) { s += t[1]; b += t[2]; } return b + s > 0 ? b / (b + s) : null; };
@@ -27,7 +27,14 @@ const pressure = () => { const c = Date.now() - 60e3; let b = 0, s = 0; for (con
 
 async function pollCandles() {
   try { const c = await j('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60'); // newest first
-    S.closes = c.slice(0, 90).reverse().map(x => x[4]); S.sigma = M.vol1m(S.closes); } catch (e) { log('candles ' + e.message); }
+    S.closes = c.slice(0, 90).reverse().map(x => x[4]); S.c1 = c.slice(0, 90).reverse().map(x => ({ t: x[0], l: x[1], h: x[2], o: x[3], c: x[4] })); S.sigma = M.vol1m(S.closes); } catch (e) { log('candles ' + e.message); }
+}
+async function pollBook() {
+  try { const b = await j('https://api.exchange.coinbase.com/products/BTC-USD/book?level=2');
+    if (S.spot) { const lo = S.spot * 0.999, hi = S.spot * 1.001; let bd = 0, ak = 0;
+      for (const [p, q] of b.bids) if (+p >= lo) bd += +q; for (const [p, q] of b.asks) if (+p <= hi) ak += +q;
+      S.book = bd + ak > 0 ? bd / (bd + ak) : null; S.bookAt = Date.now(); }
+  } catch (e) { log('book ' + e.message); }
 }
 async function pollKalshi() {
   try {
@@ -45,13 +52,29 @@ function currentSignal() {
     yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure() });
 }
 const GG = Guide.create();
+const pressObj = () => ({ live: pressureW(10e3), m1: pressureW(60e3), m3: pressureW(180e3), book: S.book });
+function c5FromTrades() { // 5s bars from stored trades [t, sell, buy, px]
+  const m = new Map();
+  for (const [t, , , px] of [...S.trades].sort((a, b) => a[0] - b[0])) { const k = Math.floor(t / 5000) * 5; let c = m.get(k); if (!c) m.set(k, c = { t: k, o: px, h: px, l: px, c: px }); c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; }
+  return [...m.values()];
+}
+function serverConfluence(m, sg) {
+  const c1 = S.c1; if (c1.length < 25 || !m.strike || !S.spot) return { call: null, factors: null };
+  const z = CI.zones1m(c1, S.spot);
+  return Confluence.evaluate({ c1, c5: c5FromTrades(), strike: m.strike, spot: S.spot, atr1m: z.atr, p: pressObj(), zones: { demand: z.demand, supply: z.supply },
+    model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
+}
 function guideTick() {
   const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
   const left = (Date.parse(m.close) - Date.now()) / 60e3; if (left <= 0) return;
   if (Date.now() - S.kalshiAt > 30000) return;
   const sg = M.signal({ spot: S.spot, strike: m.strike, minsLeft: left, sigma: S.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressureW(30e3) });
   const n0 = GG.log.length, t0 = GG.ticker;
-  Guide.step(GG, { ticker: m.ticker, now: Date.now(), sg, left, liveBuy: pressureW(10e3), yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true });
+  const cf = serverConfluence(m, sg);
+  const ex = GG.entered ? Confluence.exitSignals({ p: pressObj(), c1: S.c1 }, GG.entered) : {};
+  Guide.step(GG, { ticker: m.ticker, now: Date.now(), sg, left, liveBuy: pressureW(10e3), yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true,
+    confluenceCall: cf.call, confluenceReason: cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak });
+  S.cf = cf;
   let e = H.entries.find(x => x.ticker === m.ticker);
   if (!e) {
     if (!GG.log.length) return;
@@ -64,7 +87,8 @@ function guideTick() {
     for (const x of fresh) e.guide.push({ t: new Date(x.t).toISOString(), state: x.state, reason: x.reason });
     if (GG.locked) { e.locked = GG.locked; e.lockedAt = e.lockedAt || new Date().toISOString(); }
     if (fresh.some(x => x.state === 'LOCK LOST')) e.lockLost = true;
-    if (GG.entered && !e.entered) { e.entered = GG.entered; e.entryPrice = GG.entryPrice; }
+    if (GG.entered && !e.entered) { e.entered = GG.entered; e.entryPrice = GG.entryPrice; e.rule = 'confluence-v1';
+      if (S.cf) { const c = GG.entered === 'UP' ? S.cf.confUp : S.cf.confDn; e.entryConf = c != null ? +c.toFixed(3) : null; e.entryConfLabel = GG.entered === 'UP' ? S.cf.labelUp : S.cf.labelDn; } }
     if (GG.exited) e.exited = true;
     saveH();
   }
@@ -74,15 +98,16 @@ function logger() {
   const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
   const sig = currentSignal(), left = (Date.parse(m.close) - Date.now()) / 60e3;
   let e = H.entries.find(x => x.ticker === m.ticker);
-  if (!e && left > 0.75 && (sig.call === 'UP' || sig.call === 'DOWN')) {
-    e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: sig.call,
-      conf: +sig.conf.toFixed(3), reason: sig.reason, yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null };
-    H.entries.unshift(e); saveH(); log('CALL ' + e.call + ' ' + e.ticker + ' ' + e.reason);
+  const held = GG.entered != null;           // guide confirmed a confluence ENTER (held 5s)
+  const base = (extra) => ({ ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot,
+      yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null, rule: 'confluence-v1', ...extra });
+  if (!e && held) {
+    const r = S.cf ? (GG.entered === 'UP' ? S.cf.reasonUp : S.cf.reasonDn) : '';
+    e = base({ call: GG.entered, conf: null, reason: r }); H.entries.unshift(e); saveH(); log('CALL ' + e.call + ' ' + e.ticker + ' ' + r);
   } else if (!e && left <= 0.75 && left > 0) {
-    e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: sig.call === 'COIN FLIP' ? 'COIN FLIP' : 'NO EDGE', conf: null,
-      reason: sig.reason, yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null };
-    H.entries.unshift(e); saveH();
+    e = base({ call: sig.call === 'COIN FLIP' ? 'COIN FLIP' : 'NO EDGE', conf: null, reason: sig.reason }); H.entries.unshift(e); saveH();
   }
+  if (e && held && !['UP', 'DOWN'].includes(e.call)) { e.call = GG.entered; e.rule = 'confluence-v1'; saveH(); }
 }
 async function settle() {
   for (const e of H.entries) {
@@ -98,10 +123,11 @@ function stats() {
   const fav = c.filter(e => e.kalshiFav === e.result).length;
   return { settledCalls: n, correct: ok, accuracy: n ? ok / n : null, kalshiFavAccuracy: n ? fav / n : null,
     locks: (() => { const l = H.entries.filter(e => e.locked && e.result); return { n: l.length, ok: l.filter(e => e.lockCorrect).length }; })(),
+confBuckets: (() => { const b = { HIGH: [0, 0], MEDIUM: [0, 0], LOW: [0, 0] }; for (const e of H.entries) if (e.entered && e.result && e.entryConfLabel) { b[e.entryConfLabel][1]++; if (e.entered === e.result) b[e.entryConfLabel][0]++; } return b; })(),
     pendingCalls: H.entries.filter(e => (e.call === 'UP' || e.call === 'DOWN') && !e.result).length, noEdgeMarkets: H.entries.filter(e => e.call === 'NO EDGE').length, coinFlipMarkets: H.entries.filter(e => e.call === 'COIN FLIP').length };
 }
 const state = () => ({ serverTime: Date.now(), kalshiAt: S.kalshiAt, market: S.market, spot: S.spot, sigma: S.sigma, signal: currentSignal(),
-  history: H.entries.slice(0, 60), stats: stats() });
+  history: H.entries.slice(0, 60), stats: stats(), confluence: S.cf || null });
 module.exports = { state };
 
 if (require.main === module) {
@@ -112,7 +138,7 @@ if (require.main === module) {
     if (q.url.startsWith('/health')) { r.writeHead(200, h); return r.end('{"ok":true}'); }
     r.writeHead(404, h); r.end('{}');
   }).listen(PORT, '127.0.0.1', () => log('signals server on ' + PORT));
-  ws(); pollCandles();
+  ws(); pollCandles(); pollBook(); setInterval(pollBook, 5000);
   setInterval(guideTick, 1000); setInterval(pollCandles, 30e3);
   (async function l() { await pollKalshi(); logger(); setTimeout(l, 3000); })();
   setInterval(() => { logger(); settle(); }, 5000);

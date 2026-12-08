@@ -1,0 +1,146 @@
+// Combined ENTER score: chart + zones + buy/sell pressure + model/Kalshi edge. INFORMATIONAL ONLY, no trading.
+(function (root) {
+  const TH = {
+    pressLive: 0.55, press1m: 0.55, press3m: 0.52, book: 0.55,   // pressure leaning thresholds (buy share for UP; sell share for DOWN)
+    maxAsk: 0.85,            // don't ENTER a side whose Kalshi ask is >= 85c
+    modelDisagree: 0.35,     // don't ENTER if model P(side) < 35%
+    holdMs: 5000,            // confluence must hold 5s
+    zoneNearAtr: 1.0         // "nearby" zone = within 1x 1m ATR
+  };
+  const ema = (arr, n) => { if (arr.length < n) return null; const k = 2 / (n + 1); let e = arr.slice(0, n).reduce((a, b) => a + b, 0) / n; const out = [e]; for (let i = n; i < arr.length; i++) { e = arr[i] * k + e * (1 - k); out.push(e); } return out; };
+  // inputs:
+  //  c1: 1m bars [{t,o,h,l,c}] oldest->newest (closed + current), c5: 5s bars
+  //  strike, spot, atr1m
+  //  p: {live, m1, m3, book} buy shares 0..1 (null if unknown)
+  //  zones: {demand:{bot,top}|null, supply:{bot,top}|null} nearest zones (from chart)
+  //  model: {pUp, yesAsk, noAsk}
+  function evaluate(o) {
+    const { c1, c5, strike, spot, atr1m } = o;
+    const f = { chart: { up: [], down: [] }, zones: { up: [], down: [] }, pressure: { up: [], down: [] }, edge: { up: [], down: [] } };
+    const add = (grp, side, ok, text) => f[grp][side].push({ ok, text });
+    // ---- 1. chart ----
+    const closes = c1.map(b => b.c);
+    const e9 = ema(closes, 9), e21 = ema(closes, 21);
+    let chartUp = 0, chartDn = 0;
+    if (e9 && e21) {
+      const a = e9[e9.length - 1], b = e21[e21.length - 1], aPrev = e9[e9.length - 4] ?? e9[0];
+      const slope = a - aPrev;
+      if (a > b && slope > 0) { chartUp++; add('chart', 'up', true, 'Uptrend on 1m (EMA 9 > 21, rising)'); }
+      else if (a < b && slope < 0) { chartDn++; add('chart', 'down', true, 'Downtrend on 1m (EMA 9 < 21, falling)'); }
+      else { add('chart', 'up', false, '1m EMA trend mixed'); add('chart', 'down', false, '1m EMA trend mixed'); }
+    }
+    if (c5.length >= 7) {
+      const m = c5[c5.length - 1].c - c5[c5.length - 7].c; // ~30s
+      if (m > 0) { chartUp++; add('chart', 'up', true, 'Short-term momentum up (5s candles)'); }
+      else if (m < 0) { chartDn++; add('chart', 'down', true, 'Short-term momentum down (5s candles)'); }
+    }
+    if (c1.length >= 6) {
+      const r = c1.slice(-3), p = c1.slice(-6, -3);
+      const hh = Math.max(...r.map(x => x.h)) > Math.max(...p.map(x => x.h)), hl = Math.min(...r.map(x => x.l)) > Math.min(...p.map(x => x.l));
+      const lh = Math.max(...r.map(x => x.h)) < Math.max(...p.map(x => x.h)), ll = Math.min(...r.map(x => x.l)) < Math.min(...p.map(x => x.l));
+      if (hh && hl) { chartUp++; add('chart', 'up', true, 'Higher highs & higher lows'); }
+      else if (lh && ll) { chartDn++; add('chart', 'down', true, 'Lower highs & lower lows'); }
+      else { add('chart', 'up', false, 'No clear swing structure'); add('chart', 'down', false, 'No clear swing structure'); }
+    }
+    if (strike && spot) {
+      const above = spot >= strike;
+      // direction toward/away from strike over last ~1m
+      const prev = c5.length >= 13 ? c5[c5.length - 13].c : (c1.length >= 2 ? c1[c1.length - 2].c : spot);
+      const rising = spot > prev;
+      if (above && rising) { chartUp++; add('chart', 'up', true, 'Above strike and moving up'); }
+      else if (!above && !rising) { chartDn++; add('chart', 'down', true, 'Below strike and moving down'); }
+      else if (above) add('chart', 'up', false, 'Above strike but slipping');
+      else add('chart', 'down', false, 'Below strike but bouncing');
+    }
+    // ---- 2. zones ----
+    const A = atr1m || spot * 0.0005;
+    const zd = o.zones && o.zones.demand, zs = o.zones && o.zones.supply;
+    let zoneBlockUp = false, zoneBlockDn = false;
+    if (zs && spot) {
+      const gap = zs.bot - spot; // supply above
+      if (gap >= 0 && gap <= A * TH.zoneNearAtr) { zoneBlockUp = true; add('zones', 'up', false, `Right under supply $${Math.round(zs.bot).toLocaleString()}–${Math.round(zs.top).toLocaleString()}`); }
+      // rejection from supply: recent high touched supply and price fell back
+      const hi = Math.max(...c1.slice(-3).map(x => x.h), ...c5.slice(-12).map(x => x.h));
+      if (hi >= zs.bot && spot < zs.bot && spot < hi - A * 0.3) add('zones', 'down', true, 'Rejected from supply');
+    }
+    if (zd && spot) {
+      const gap = spot - zd.top;
+      if (gap >= 0 && gap <= A * TH.zoneNearAtr) { zoneBlockDn = true; add('zones', 'down', false, `Right above demand $${Math.round(zd.bot).toLocaleString()}–${Math.round(zd.top).toLocaleString()}`); }
+      const lo = Math.min(...c1.slice(-3).map(x => x.l), ...c5.slice(-12).map(x => x.l));
+      if (lo <= zd.top && spot > zd.top && spot > lo + A * 0.3) add('zones', 'up', true, 'Bounced off demand');
+    }
+    // ---- 3. pressure ----
+    const P = o.p || {};
+    const chk = (v, thr, side) => v == null ? null : (side === 'up' ? v >= thr : (1 - v) >= thr);
+    let pUpN = 0, pDnN = 0, pCnt = 0;
+    for (const [k, thr, label] of [['live', TH.pressLive, 'LIVE 10s'], ['m1', TH.press1m, '1 MIN'], ['m3', TH.press3m, '3 MIN'], ['book', TH.book, 'Order book']]) {
+      const v = P[k]; if (v == null) continue; pCnt++;
+      const u = chk(v, thr, 'up'), d = chk(v, thr, 'down');
+      if (u) pUpN++; if (d) pDnN++;
+      add('pressure', 'up', !!u, `${label} ${Math.round(v * 100)}% buy`);
+      add('pressure', 'down', !!d, `${label} ${Math.round((1 - v) * 100)}% sell`);
+    }
+    // ---- 4. edge ----
+    const M = o.model || {};
+    let edgeUp = false, edgeDn = false, guardUp = null, guardDn = null;
+    if (M.pUp != null && M.yesAsk != null) {
+      const eu = M.pUp - M.yesAsk, ed = (1 - M.pUp) - M.noAsk;
+      edgeUp = eu >= 0.04; edgeDn = ed >= 0.04;
+      add('edge', 'up', edgeUp, `Model ${(M.pUp * 100).toFixed(0)}% vs Kalshi ${Math.round(M.yesAsk * 100)}¢`);
+      add('edge', 'down', edgeDn, `Model ${((1 - M.pUp) * 100).toFixed(0)}% vs Kalshi ${Math.round(M.noAsk * 100)}¢`);
+      if (M.yesAsk >= TH.maxAsk) guardUp = `Kalshi UP already ${Math.round(M.yesAsk * 100)}¢ (too expensive)`;
+      if (M.noAsk >= TH.maxAsk) guardDn = `Kalshi DOWN already ${Math.round(M.noAsk * 100)}¢ (too expensive)`;
+      if (M.pUp < TH.modelDisagree) guardUp = `model strongly disagrees (${(M.pUp * 100).toFixed(0)}% up)`;
+      if (1 - M.pUp < TH.modelDisagree) guardDn = `model strongly disagrees (${((1 - M.pUp) * 100).toFixed(0)}% down)`;
+    }
+    // ---- combine ----
+    const side = s => {
+      const chartOk = (s === 'up' ? chartUp : chartDn) >= 2;
+      const pressOk = (s === 'up' ? pUpN : pDnN) >= 3 && pCnt >= 3;
+      const zoneOk = f.zones[s].some(x => x.ok);
+      const zoneBlocked = s === 'up' ? zoneBlockUp : zoneBlockDn;
+      const eOk = s === 'up' ? edgeUp : edgeDn;
+      const guard = s === 'up' ? guardUp : guardDn;
+      const pass = chartOk && pressOk && (zoneOk || eOk) && !zoneBlocked && !guard;
+      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, pass };
+    };
+    const up = side('up'), dn = side('down');
+    let call = null;
+    if (up.pass && !dn.pass) call = 'UP'; else if (dn.pass && !up.pass) call = 'DOWN';
+    // ---- confidence per side: weighted share of factors agreeing, scaled by strength ----
+    const conf = s => {
+      const r = s === 'up' ? up : dn;
+      const chartShare = (s === 'up' ? chartUp : chartDn) / 4;            // 4 chart checks
+      const pShare = pCnt ? (s === 'up' ? pUpN : pDnN) / pCnt : 0;
+      const zItems = f.zones[s]; const zoneShare = r.zoneBlocked ? 0 : (zItems.some(x => x.ok) ? 1 : 0.35);
+      let edgeShare = 0.35;
+      if (M.pUp != null && M.yesAsk != null) { const e = s === 'up' ? M.pUp - M.yesAsk : (1 - M.pUp) - M.noAsk; edgeShare = Math.max(0, Math.min(1, 0.5 + e * 4)); }
+      let c = 0.35 * chartShare + 0.30 * pShare + 0.15 * zoneShare + 0.20 * edgeShare;
+      if (r.guard) c = Math.min(c, 0.45);
+      return Math.max(0.02, Math.min(0.97, c));
+    };
+    const cUp = conf('up'), cDn = conf('down');
+    const label = c => c >= 0.70 ? 'HIGH' : c >= 0.50 ? 'MEDIUM' : 'LOW';
+    if (call === 'UP' && cUp < 0.50) call = null;
+    if (call === 'DOWN' && cDn < 0.50) call = null;
+    // reason from agreeing factors
+    const reasonFor = s => {
+      const parts = [];
+      for (const g of ['chart', 'zones', 'pressure']) for (const x of f[g][s]) if (x.ok) parts.push(x.text);
+      if ((s === 'up' ? edgeUp : edgeDn)) parts.push('model beats Kalshi price');
+      return parts.slice(0, 4).join(', ');
+    };
+    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
+  }
+  // exit helpers: pressure flipped hard against side (>=65% opposite on LIVE and 1 MIN), chart trend break (EMA9/21 against side)
+  function exitSignals(o, side) {
+    const P = o.p || {}, opp = v => v == null ? null : (side === 'UP' ? 1 - v : v);
+    const pressureFlip = opp(P.live) != null && opp(P.m1) != null && opp(P.live) >= 0.65 && opp(P.m1) >= 0.60;
+    const closes = o.c1.map(b => b.c), e9 = ema(closes, 9), e21 = ema(closes, 21);
+    let chartBreak = false;
+    if (e9 && e21) { const a = e9[e9.length - 1], b = e21[e21.length - 1]; chartBreak = side === 'UP' ? a < b : a > b; }
+    return { pressureFlip, chartBreak };
+  }
+  const api = { evaluate, exitSignals, TH, ema };
+  if (typeof module !== 'undefined') module.exports = api; else root.Confluence = api;
+})(typeof self !== 'undefined' ? self : this);

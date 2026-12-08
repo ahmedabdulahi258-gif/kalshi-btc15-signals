@@ -262,15 +262,32 @@ function ui() {
   // ---------- guidance state machine ----------
   const sim = new URLSearchParams(location.search).get('sim');
   let liveBuy = pressure(10e3)?.buy ?? null;
-  let gv = Guide.step(GG, { ticker: m.ticker, now: nowEx(), sg, left, liveBuy, yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true });
+  const cf = clientConfluence(m, sg);
+  lastCf = cf;
+  const ex = GG.entered ? Confluence.exitSignals({ p: pressObjC(), c1: bars1m() }, GG.entered) : {};
+  let gv = Guide.step(GG, { ticker: m.ticker, now: nowEx(), sg, left, liveBuy, yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true,
+    confluenceCall: cf && cf.call, confluenceReason: cf ? (cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '') : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak });
   if (sim) gv = simView(sim, gv, sg);
   renderGuidance(gv, sg, m);
   if (sim) { conf.classList.add('hide'); flip.classList.add('hide'); }
-  else if (sg.conf != null) { conf.textContent = (sg.call === 'UP' || sg.call === 'DOWN' ? 'Confidence ' : 'Leans ' + sg.lead + ' · ') + (sg.conf * 100).toFixed(0) + '%'; conf.classList.remove('hide'); } else conf.classList.add('hide');
+  else if (sg.pUpShown != null || sg.pUp != null) { const p = sg.pUpShown ?? sg.pUp; conf.textContent = `Model odds: Up ${(p * 100).toFixed(0)}% / Down ${((1 - p) * 100).toFixed(0)}%`; conf.classList.remove('hide'); } else conf.classList.add('hide');
   if (sg.flipWarn && sg.call !== 'COIN FLIP') flip.classList.remove('hide'); else flip.classList.add('hide');
-  $('sigReason').textContent = sg.reason + (sg.flipWarn && sg.call !== 'COIN FLIP' ? ' · Flip risk: ' + sg.flipWarn + '.' : '');
+  let reason = sg.reason + (sg.flipWarn && sg.call !== 'COIN FLIP' ? ' · Flip risk: ' + sg.flipWarn + '.' : '');
+  if (lastCf && ['ENTER', 'HOLD'].includes(gv.state) && gv.side) { const r = gv.side === 'UP' ? lastCf.reasonUp : lastCf.reasonDn; if (r) reason = r.charAt(0).toUpperCase() + r.slice(1) + '.'; }
+  else if (lastCf && gv.state === 'NONE' && (sg.call === 'UP' || sg.call === 'DOWN')) reason = 'Chart/pressure confluence not confirmed — ' + reason;
+  $('sigReason').textContent = reason;
   const e = (K.history || []).find(x => x.ticker === m.ticker);
   $('sigLogged').textContent = e ? `Tracker logged this round at ${hhmmss(Date.parse(e.time))}: ${e.call === 'UP' || e.call === 'DOWN' ? 'ENTER ' + e.call : e.call + ' (skip)'}` : 'Tracker has not logged a call for this round yet.';
+}
+// ---------------- confluence inputs ----------------
+let lastCf = null;
+const bars1m = () => [...c1.values()].filter(c => c.o != null && c.c != null && isFinite(c.h) && isFinite(c.l)).sort((a, b) => a.t - b.t).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+const bars5s = () => [...c5.values()].filter(c => c.o != null && c.c != null).sort((a, b) => a.t - b.t).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+const pressObjC = () => ({ live: pressure(10e3)?.buy ?? null, m1: pressure(60e3)?.buy ?? null, m3: pressure(180e3)?.buy ?? null, book: bookImb });
+function clientConfluence(m, sg) {
+  const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
+  const z = ConfInputs.zones1m(c1b, spot);
+  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
 }
 // ---------------- guidance rendering ----------------
 const GG = Guide.create();
@@ -297,6 +314,31 @@ function alertUser(kind) {
     o.start(); o.stop(ac.currentTime + 0.18);
   } catch (e) {}
 }
+function renderConfluence(gv) {
+  const cf = lastCf, cb = $('confBox'), fb = $('fxBox');
+  if (!cf || !cf.factors) { cb.innerHTML = ''; fb.innerHTML = ''; return; }
+  // which side to show confidence for: entered/locked side, else confluence call, else model lean
+  let side = gv.side || cf.call || null;
+  if (!side) side = (cf.confUp >= cf.confDn) ? 'UP' : 'DOWN';
+  const c = side === 'UP' ? cf.confUp : cf.confDn, lab = side === 'UP' ? cf.labelUp : cf.labelDn;
+  const show = !!lastCf;
+  cb.innerHTML = show ? `Confidence: ${Math.round(c * 100)}% <span class="lab ${lab}">${lab}</span> <small style="font-size:12px;color:var(--mut)">${side}</small>` : '';
+  const col = s => {
+    const r = s === 'up' ? cf.up : cf.dn, rows = [];
+    const line = (ok, txt) => `<div class="i">${ok ? '✅' : '❌'} ${txt}</div>`;
+    rows.push(`<div class="hd ${s}">${s === 'up' ? 'UP' : 'DOWN'} factors</div>`);
+    rows.push(line(r.chartOk, 'Chart trend/momentum'));
+    rows.push(line(r.pressOk, 'Buy/sell pressure'));
+    rows.push(line(r.zoneOk && !r.zoneBlocked, r.zoneBlocked ? 'Blocked by nearby zone' : 'Zones'));
+    rows.push(line(r.edgeOk, 'Model vs Kalshi edge'));
+    if (r.guard) rows.push(`<div class="i">⛔ ${r.guard}</div>`);
+    for (const g of ['chart', 'zones', 'pressure']) for (const x of cf.factors[g][s]) if (x.ok && g !== 'pressure') rows.push(`<div class="i" style="color:var(--mut)">· ${x.text}</div>`);
+    const pr = cf.factors.pressure[s].filter(x => x.ok).map(x => x.text);
+    if (pr.length) rows.push(`<div class="i" style="color:var(--mut)">· ${pr.join(', ')}</div>`);
+    return `<div class="col">${rows.join('')}</div>`;
+  };
+  fb.innerHTML = col('up') + col('down');
+}
 function renderGuidance(gv, sg, m) {
   const sc = $('signal'), main = $('sigMain'), sub = $('sigSub');
   const st = gv.state, side = gv.side, L = side ? LS(side) : '';
@@ -322,6 +364,7 @@ function renderGuidance(gv, sg, m) {
   const key = m.ticker + '|' + st + '|' + (gv.G.exited ? 'x' : '');
   if (lastAlertKey !== null && key !== lastAlertKey && ['ENTER', 'EXIT', 'LOCKED'].includes(st) && !gv.simulated) alertUser(st);
   lastAlertKey = key;
+  renderConfluence(gv);
   const log = gv.G.log || [];
   $('tlog').innerHTML = log.length ? '<b>This round:</b>' + log.map(x => `<div>${hhmmss(x.t)} · <b>${x.state}</b> — ${x.reason.replace(/^(ENTER|EXIT|LOCKED)[^:]*: /, '')}</div>`).join('') : '';
 }
@@ -361,16 +404,17 @@ function drawSpark() {
 function history() {
   if (!K || !K.history) return;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
-  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div><div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div><div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
+  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div><div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
   $('accSmall').textContent = st.pendingCalls ? st.pendingCalls + ' pending' : '';
   const rows = K.history.map(e => {
     const call = e.call === 'UP' ? '<span class="c-up">ENTER UP</span>' : e.call === 'DOWN' ? '<span class="c-down">ENTER DOWN</span>' : e.call === 'COIN FLIP' ? '<span class="c-flip">COIN FLIP skip</span>' : 'No edge skip';
     const isCall = e.call === 'UP' || e.call === 'DOWN';
     const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
+    const cf = e.entered ? `<small>confluence entry ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
     const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (lock lost earlier)' : ''}</small>` : '';
     const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state}</small>`).join('');
-    return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
+    return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
   document.querySelector('#hist tbody').innerHTML = rows.join('') || '<tr><td colspan="4" style="color:var(--mut)">No rounds logged yet — the tracker logs one line per 15‑minute round.</td></tr>';
 }
