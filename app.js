@@ -53,7 +53,7 @@ function scheduleBars() { // ~8 fps max, driven by each live trade tick
   setTimeout(() => { barsQueued = false; lastBarDraw = performance.now(); try { drawBars(); } catch (e) {} }, wait);
 }
 function drawBars() {
-  setBar('p1', pressure(30e3)?.buy ?? null); setBar('p5', pressure(300e3)?.buy ?? null);
+  setBar('p1', pressure(10e3)?.buy ?? null); setBar('p5', pressure(60e3)?.buy ?? null); setBar('p3', pressure(180e3)?.buy ?? null);
   setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
 }
 function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
@@ -237,8 +237,9 @@ function sigmaNow() { const cs = [...c1.values()].filter(c => c.c != null).sort(
 let lastSig = null;
 function ui() {
   const nowS = nowEx;
+  drawBars();
   $('kSpot').textContent = fmtP(spot);
-  setBar('p1', pressure(30e3)?.buy ?? null); setBar('p5', pressure(300e3)?.buy ?? null);
+  drawBars();
   setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
   const m = K && K.market, sc = $('signal'), main = $('sigMain');
   const fresh = K && kAge() < 60;
