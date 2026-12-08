@@ -1,5 +1,6 @@
 // Publishes the latest Kalshi/signal state to a single-commit "data" branch every ~5s (force-pushed, no history growth).
-// The static page reads it from raw.githubusercontent.com (CORS-enabled, fresh with a cache-buster).
+// Each tick is written to an immutable per-4-second-slot file (s/<slot>.json) because raw.githubusercontent.com caches by path for ~5 min;
+// the page requests the newest slot URLs, so every URL is fetched fresh. Old slot files are pruned.
 // Outbound HTTPS only; nothing on the box is exposed. Read-only market data; no trading.
 const fs = require('fs'), path = require('path'), { execFileSync } = require('child_process');
 const D = path.join(__dirname, 'datarepo'), log = m => console.log(new Date().toISOString(), m);
@@ -13,8 +14,10 @@ async function tick() {
   try {
     const st = await (await fetch('http://127.0.0.1:8799/api/state', { signal: AbortSignal.timeout(6000) })).json();
     st.publishedAt = Date.now();
-    fs.writeFileSync(path.join(D, 'snapshot.json'), JSON.stringify(st));
-    git('add', 'snapshot.json');
+    const slot = Math.floor(Date.now() / 4000), sd = path.join(D, 's'); fs.mkdirSync(sd, { recursive: true });
+    fs.writeFileSync(path.join(sd, slot + '.json'), JSON.stringify(st));
+    for (const f of fs.readdirSync(sd)) if (+f.replace('.json', '') < slot - 12) fs.unlinkSync(path.join(sd, f));
+    git('add', '-A');
     try { git('commit', '-q', '--amend', '-m', 'data'); } catch (e) { git('commit', '-q', '-m', 'data'); }
     git('push', '-q', '-f', 'origin', 'data'); fails = 0;
   } catch (e) { if (++fails % 10 === 1) log('publish fail ' + String(e.stderr || e.message).slice(0, 200)); }

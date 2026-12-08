@@ -96,17 +96,23 @@ setInterval(() => { if (wsState === 'live' && Date.now() - wsLast > 8000) { wsSt
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadCandles(); if (Date.now() - wsLast > 4000) connect(); } });
 
 // ---------------- Kalshi state (published by the box to a data branch; read from raw.githubusercontent.com) ----------------
-const RAW = 'https://raw.githubusercontent.com/ahmedabdulahi258-gif/kalshi-btc15-signals/data/snapshot.json';
-let K = null, kMode = 'connecting', exOff = 0, kBusy = false;
+const RAW = 'https://raw.githubusercontent.com/ahmedabdulahi258-gif/kalshi-btc15-signals/data/s/';
+let K = null, kMode = 'connecting', exOff = 0, kBusy = false, kSlot = 0;
 const nowEx = () => Date.now() + exOff;                     // exchange-synced clock (fixes phone clock skew)
 const kAge = () => K ? (nowEx() - K.kalshiAt) / 1000 : null; // seconds since the relay last read Kalshi
-async function kPoll() {
+async function kPoll() { // newest immutable 4s-slot files (each URL is fetched fresh; slots not yet published are skipped)
   if (kBusy) return; kBusy = true;
-  try { const s = await jget(RAW + '?t=' + Date.now()); if (!K || s.serverTime >= K.serverTime) K = s; kMode = 'ok'; dirty = true; }
-  catch (e) { kMode = 'offline'; }
+  try {
+    const top = Math.floor((nowEx() - 5000) / 4000), tries = [top, top - 1, top - 2, top - 3].filter(s => s > kSlot);
+    const res = await Promise.all(tries.map(s => fetch(RAW + s + '.json', { cache: 'no-store' }).then(r => r.ok ? r.json().then(j => [s, j]) : null).catch(() => null)));
+    const best = res.filter(Boolean).sort((x, y) => y[0] - x[0])[0];
+    if (best) { kSlot = best[0]; K = best[1]; kMode = 'ok'; dirty = true; }
+    else if (!K) { const r = await fetch(RAW + (top - 5) + '.json', { cache: 'no-store' }); if (r.ok) { K = await r.json(); kSlot = top - 5; kMode = 'ok'; dirty = true; } }
+    if (!best && K && kSlot < top - 40) kMode = 'stale';
+  } catch (e) { kMode = 'offline'; }
   kBusy = false; setStatus();
 }
-setInterval(kPoll, 4000);
+setInterval(kPoll, 3000);
 
 function setStatus() {
   const w = $('stWs'), k = $('stK');
