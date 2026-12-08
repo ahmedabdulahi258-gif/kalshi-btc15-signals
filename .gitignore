@@ -3,3 +3,4 @@ server/history.json
 server/tunnel.log
 node_modules
 screenshot*.png
+server/datarepo

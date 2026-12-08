@@ -30,13 +30,15 @@ function applyTrade(map, step, tMs, px, sz, takerBuy, isRest1m) {
   if (tMs >= c.lt) { c.lt = tMs; c.lp = px; c.c = px; }
   if (takerBuy) c.buy += sz; else c.sell += sz;
 }
-function ingest(id, tMs, px, sz, makerSide) {
+let live1 = false;
+function ingest(id, tMs, px, sz, makerSide, isLive) {
+  live1 = !!isLive;
   if (id != null) { if (seen.has(id)) return; seen.add(id); if (seen.size > 40000) { let n = 0; for (const x of seen) { seen.delete(x); if (++n > 10000) break; } } }
   const takerBuy = makerSide === 'sell';           // maker 'sell' => aggressive buyer
   applyTrade(c5, 5, tMs, px, sz, takerBuy); applyTrade(c1, 60, tMs, px, sz, takerBuy);
   flow.push([tMs, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   if (tMs < earliestFlowT) earliestFlowT = tMs;
-  if (tMs >= lastTradeT) { lastTradeT = tMs; spot = px; }
+  if (tMs >= lastTradeT) { lastTradeT = tMs; spot = px; if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
   dirty = true;
 }
 function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); }
@@ -79,7 +81,7 @@ function connect() {
   ws.onmessage = ev => {
     wsLast = Date.now(); if (wsState !== 'live') { wsState = 'live'; setStatus(); if (everLive) backfillTrades(3, 0); everLive = true; }
     const m = JSON.parse(ev.data);
-    if (m.type === 'match' || m.type === 'last_match') ingest(+m.trade_id, Date.parse(m.time), +m.price, +m.size, m.side);
+    if (m.type === 'match' || m.type === 'last_match') ingest(+m.trade_id, Date.parse(m.time), +m.price, +m.size, m.side, m.type === 'match');
     else if (m.type === 'snapshot') { book.bids = new Map(m.bids.map(x => [x[0], +x[1]])); book.asks = new Map(m.asks.map(x => [x[0], +x[1]])); calcBook(); }
     else if (m.type === 'l2update') { for (const [s, p, q] of m.changes) { const mp = s === 'buy' ? book.bids : book.asks; if (+q === 0) mp.delete(p); else mp.set(p, +q); } calcBook(); }
   };
@@ -93,31 +95,29 @@ function calcBook() {
 setInterval(() => { if (wsState === 'live' && Date.now() - wsLast > 8000) { wsState = 'reconnecting'; setStatus(); connect(); } }, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadCandles(); if (Date.now() - wsLast > 4000) connect(); } });
 
-// ---------------- Kalshi state (via box relay, snapshot fallback) ----------------
-let K = null, kOffset = 0, kOkAt = 0, kMode = 'connecting', endpoint = null, kFail = 0, kLoadedSnap = false;
+// ---------------- Kalshi state (published by the box to a data branch; read from raw.githubusercontent.com) ----------------
+const RAW = 'https://raw.githubusercontent.com/ahmedabdulahi258-gif/kalshi-btc15-signals/data/snapshot.json';
+let K = null, kMode = 'connecting', exOff = 0, kBusy = false;
+const nowEx = () => Date.now() + exOff;                     // exchange-synced clock (fixes phone clock skew)
+const kAge = () => K ? (nowEx() - K.kalshiAt) / 1000 : null; // seconds since the relay last read Kalshi
 async function kPoll() {
-  try {
-    if (!endpoint) { try { endpoint = (await jget('endpoint.json?t=' + Date.now())).url; } catch (e) {} }
-    if (endpoint) {
-      try { const s = await jget(endpoint + '/api/state'); K = s; kOffset = s.serverTime - Date.now(); kOkAt = Date.now(); kMode = 'live'; kFail = 0; dirty = true; return; }
-      catch (e) { if (++kFail >= 2) { endpoint = null; kFail = 0; } }
-    }
-    // fallback: static snapshot (stale)
-    const s = await jget('snapshot.json?t=' + Date.now()); K = s; kOffset = 0; kMode = 'snapshot'; kOkAt = s.serverTime; dirty = true;
-  } catch (e) { kMode = 'offline'; }
-  setStatus();
+  if (kBusy) return; kBusy = true;
+  try { const s = await jget(RAW + '?t=' + Date.now()); if (!K || s.serverTime >= K.serverTime) K = s; kMode = 'ok'; dirty = true; }
+  catch (e) { kMode = 'offline'; }
+  kBusy = false; setStatus();
 }
-setInterval(kPoll, 2500); 
+setInterval(kPoll, 4000);
 
 function setStatus() {
   const w = $('stWs'), k = $('stK');
   const live = wsState === 'live' && Date.now() - wsLast < 6000;
   w.className = 'pill ' + (live ? 'on' : wsState === 'connecting' ? 'warn' : 'off'); w.lastChild.textContent = live ? 'LIVE · BTC tick feed' : wsState === 'connecting' ? 'Connecting…' : 'Reconnecting…';
-  const age = kMode === 'live' ? Math.round((Date.now() - kOkAt) / 1000) : null;
-  if (kMode === 'live' && age < 10) { k.className = 'pill on'; k.lastChild.textContent = 'Kalshi odds · ' + age + 's ago'; }
-  else if (kMode === 'live') { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi odds slow · ' + age + 's'; }
-  else if (kMode === 'snapshot') { k.className = 'pill off'; k.lastChild.textContent = 'Kalshi feed OFFLINE · snapshot ' + Math.round((Date.now() - kOkAt) / 60000) + 'm old'; }
-  else { k.className = 'pill warn'; k.lastChild.textContent = kMode === 'offline' ? 'Kalshi OFFLINE' : 'Kalshi…'; }
+  const age = kAge();
+  if (kMode === 'offline' && !K) { k.className = 'pill off'; k.lastChild.textContent = 'Kalshi OFFLINE'; }
+  else if (age == null) { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi…'; }
+  else if (age < 40) { k.className = 'pill on'; k.lastChild.textContent = 'Kalshi odds · ' + Math.max(0, Math.round(age)) + 's old'; }
+  else if (age < 120) { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi odds slow · ' + Math.round(age) + 's old'; }
+  else { k.className = 'pill off'; k.lastChild.textContent = 'Kalshi feed STALE · ' + Math.round(age / 60) + 'm old'; }
 }
 setInterval(setStatus, 1000);
 
@@ -213,13 +213,13 @@ function sigmaNow() { const cs = [...c1.values()].filter(c => c.c != null).sort(
 // ---------------- UI update ----------------
 let lastSig = null;
 function ui() {
-  const nowS = () => Date.now() + kOffset;
+  const nowS = nowEx;
   $('kSpot').textContent = fmtP(spot);
   setBar('p1', pressure(60e3)?.buy ?? null); setBar('p5', pressure(300e3)?.buy ?? null);
   setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
   const m = K && K.market, sc = $('signal'), main = $('sigMain');
-  const fresh = kMode === 'live' && Date.now() - kOkAt < 20000;
-  if (!m) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR MARKET'; $('sigReason').textContent = kMode === 'snapshot' ? 'Odds relay offline.' : 'No open 15‑minute market found yet.'; return; }
+  const fresh = K && kAge() < 60;
+  if (!m) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR MARKET'; $('sigReason').textContent = 'No open 15‑minute market found yet.'; return; }
   const closeMs = Date.parse(m.close), left = (closeMs - nowS()) / 60e3, total = (closeMs - Date.parse(m.open)) / 60e3;
   $('kStrike').textContent = m.strike ? fmtP(m.strike) : 'TBD';
   $('kWin').textContent = hhmm(Date.parse(m.open)) + ' → ' + hhmm(closeMs);
@@ -232,7 +232,7 @@ function ui() {
   if (sg.pUp != null) $('kModel').textContent = `Model: ${(sg.pUp * 100).toFixed(0)}% up · Kalshi YES ${Math.round(m.yesAsk * 100)}% (ask)`;
   const flip = $('sigFlip'), conf = $('sigConf');
   if (!m.strike) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR STRIKE'; $('sigReason').textContent = 'Kalshi hasn\'t published this round\'s target price yet.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
-  if (!fresh) { sc.className = 'card sig wait'; main.textContent = 'PAUSED — ODDS OFFLINE'; $('sigReason').textContent = 'Live Kalshi odds are unavailable, so no signal. BTC price & chart below are still live.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
+  if (!fresh) { sc.className = 'card sig wait'; main.textContent = 'PAUSED — ODDS OFFLINE'; $('sigReason').textContent = 'Kalshi odds are stale or unavailable, so no signal. BTC price & chart below are still live.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
   if (left <= 0) { sc.className = 'card sig wait'; main.textContent = 'ROUND SETTLING…'; $('sigReason').textContent = 'Waiting for the next 15‑minute round.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
   const cls = { UP: 'up', DOWN: 'down', 'COIN FLIP': 'flip', 'NO EDGE': 'none' }[sg.call];
   sc.className = 'card sig ' + cls;
@@ -251,7 +251,7 @@ function history() {
   const rows = K.history.map(e => {
     const call = e.call === 'UP' ? '<span class="c-up">ENTER UP</span>' : e.call === 'DOWN' ? '<span class="c-down">ENTER DOWN</span>' : e.call === 'COIN FLIP' ? '<span class="c-flip">COIN FLIP skip</span>' : 'No edge skip';
     const isCall = e.call === 'UP' || e.call === 'DOWN';
-    const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (Date.now() + kOffset > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
+    const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
