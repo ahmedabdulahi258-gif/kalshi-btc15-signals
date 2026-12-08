@@ -41,15 +41,27 @@ try { const c = JSON.parse(fs.readFileSync(MK_CACHE, 'utf8')); if (c && c.market
 const mkView = m => ({ ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time,
   yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars,
   last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title, status: m.status });
+const MET = fs.createWriteStream(path.join(__dirname, '..', 'diag', 'srv.jsonl'), { flags: 'a' });
+const M_ = o => MET.write(JSON.stringify({ t: Date.now(), ...o }) + '\n');
+// hard deadline independent of AbortSignal (guards against any hang in DNS/TLS/body read)
+const withDeadline = (p, ms, what) => Promise.race([p, new Promise((_, rj) => setTimeout(() => rj(new Error(what + ' hard deadline ' + ms + 'ms')), ms))]);
+const etTicker = closeMs => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: '2-digit', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(closeMs)).map(x => [x.type, x.value])); return `${SERIES}-${p.year}${p.month.toUpperCase()}${p.day}${p.hour}${p.minute}-${p.minute}`; };
+let kPolling = false;
 async function pollKalshi() {
+  if (kPolling) return; kPolling = true;
+  const t0 = Date.now(); let n = null, err = null, used = 'open';
   try {
-    // status=open returns the tradable market(s); also ask without status filter as a fallback (may include the next round)
     let ms = [];
-    try { ms = (await j(`${K}/markets?series_ticker=${SERIES}&status=open&limit=100`)).markets || []; } catch (e) { log('kalshi open ' + e.message); }
-    if (!ms.length) { try { ms = ((await j(`${K}/markets?series_ticker=${SERIES}&limit=200`)).markets || []).filter(x => ['active', 'open'].includes(x.status)); } catch (e) { log('kalshi all ' + e.message); } }
-    const now = Date.now();
+    try { ms = (await withDeadline(j(`${K}/markets?series_ticker=${SERIES}&status=open&limit=100`), 9000, 'kalshi open')).markets || []; n = ms.length; } catch (e) { err = e.message; log('kalshi open ' + e.message); }
+    if (!ms.length) { used = 'all'; try { ms = ((await withDeadline(j(`${K}/markets?series_ticker=${SERIES}&limit=200`), 9000, 'kalshi all')).markets || []).filter(x => ['active', 'open'].includes(x.status)); } catch (e) { err = (err ? err + ' | ' : '') + e.message; log('kalshi all ' + e.message); } }
+    let now = Date.now();
     ms = ms.filter(x => x.close_time && Date.parse(x.close_time) > now).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time));
-    // current = open_time <= now < close_time; otherwise the next upcoming one
+    if (!ms.length) { // 3rd fallback: fetch the current round directly by its deterministic ticker (ET close time)
+      used = 'ticker';
+      const c0 = Math.ceil((Date.now() + 1000) / 900000) * 900000;
+      for (const c of [c0, c0 + 900000]) { try { const r = (await withDeadline(j(`${K}/markets/${etTicker(c)}`), 8000, 'kalshi ticker')).market; if (r && r.close_time && ['active', 'open'].includes(r.status)) ms.push(r); } catch (e) { err = (err ? err + ' | ' : '') + 'ticker ' + e.message; } }
+      now = Date.now();
+    }
     const cur = ms.find(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time));
     const m = cur || ms[0] || null;
     if (m) {
@@ -59,10 +71,11 @@ async function pollKalshi() {
       S.kalshiAt = now;
       try { fs.writeFileSync(MK_CACHE, JSON.stringify({ market: S.market, nextMarket: S.nextMarket })); } catch (e) {}
     } else if (S.market && Date.parse(S.market.close) <= now && S.nextMarket && Date.parse(S.nextMarket.open) <= now && now < Date.parse(S.nextMarket.close)) {
-      S.market = S.nextMarket; S.nextMarket = null; S.kalshiAt = now;   // rollover to the known next round
+      S.market = S.nextMarket; S.nextMarket = null; S.kalshiAt = now;
     }
-    // if nothing found and cached market still within its window, keep it (never blank while a round is live)
-  } catch (e) { log('kalshi ' + e.message); }
+    M_({ k: 'kalshi', ms: Date.now() - t0, n, used, found: !!m, err });
+  } catch (e) { log('kalshi ' + e.message); M_({ k: 'kalshi', ms: Date.now() - t0, err: e.message }); }
+  kPolling = false;
 }
 function currentSignal() {
   const m = S.market; if (!m) return null;

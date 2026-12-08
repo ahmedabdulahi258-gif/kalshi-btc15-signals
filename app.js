@@ -117,13 +117,37 @@ const nowEx = () => Date.now() + exOff;                     // exchange-synced c
 const kAge = () => K ? (nowEx() - K.kalshiAt) / 1000 : null; // seconds since the relay last read Kalshi
 const LS_K = 'btc15_lastK';
 try { const c = JSON.parse(localStorage.getItem(LS_K) || 'null'); if (c && c.market) { K = c; kMode = 'cached'; } } catch (e) {}
+let kSrc = 'relay', directAt = 0, directBusy = false, directFails = 0;
 function acceptK(j, slot) {
   if (!j) return;
   // never replace a known market with a blank one while the known round is still running
   if (K && K.market && !j.market && Date.parse(K.market.close) > nowEx() - 20000) j = { ...j, market: K.market };
-  if (K && j.market && K.market && j.publishedAt && K.publishedAt && j.publishedAt < K.publishedAt) return;
+  if (K && j.market && K.market && j.publishedAt && K.publishedAt && j.publishedAt < K.publishedAt && (K.kalshiAt || 0) >= (j.kalshiAt || 0)) return;
+  // if a direct-from-Kalshi read is fresher than the relay's odds, keep its odds and take everything else from the relay
+  if (K && K.direct && K.kalshiAt > (j.kalshiAt || 0) + 1000) j = { ...j, market: K.market, nextMarket: K.nextMarket, kalshiAt: K.kalshiAt, direct: true };
+  else kSrc = 'relay';
   K = j; if (slot != null) kSlot = slot; kMode = 'ok'; dirty = true;
   try { localStorage.setItem(LS_K, JSON.stringify(j)); } catch (e) {}
+}
+// Source #2 (independent of the box): Kalshi's public API read straight from the browser through the keyless r.jina.ai reader (CORS-enabled).
+const mkViewC = m => ({ ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time, yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars, last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title, status: m.status });
+async function directPoll() {
+  if (directBusy || Date.now() - directAt < 5000 + Math.min(directFails, 6) * 5000) return;
+  directBusy = true; directAt = Date.now();
+  try {
+    const u = 'https://api.elections.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100&_=' + Date.now();
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 8000);
+    const t = await (await fetch('https://r.jina.ai/' + u, { cache: 'no-store', signal: ctl.signal })).text(); clearTimeout(to);
+    const d = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)), now = nowEx();
+    const ms = (d.markets || []).filter(x => x.close_time && Date.parse(x.close_time) > now).sort((x, y) => Date.parse(x.close_time) - Date.parse(y.close_time));
+    const m = ms.find(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time)) || ms[0];
+    if (!m) throw new Error('no market');
+    const nx = ms.find(x => Date.parse(x.open_time) >= Date.parse(m.close_time));
+    const nk = { ...(K || {}), market: mkViewC(m), nextMarket: nx ? mkViewC(nx) : null, kalshiAt: now, direct: true };
+    if (!K || (K.kalshiAt || 0) < now - 3000) { K = nk; kSrc = 'direct'; kMode = 'ok'; dirty = true; try { localStorage.setItem(LS_K, JSON.stringify(K)); } catch (e) {} }
+    directFails = 0;
+  } catch (e) { directFails++; }
+  directBusy = false;
 }
 async function kPoll() { // newest immutable 4s-slot files (each URL is fetched fresh; slots not yet published are skipped)
   if (kBusy) return; kBusy = true;
@@ -142,6 +166,7 @@ async function kPoll() { // newest immutable 4s-slot files (each URL is fetched 
       } catch (e) {}
     }
     if (!best && K && kSlot && kSlot < top - 40) kMode = 'stale';
+    { const ag = kAge(); if (ag == null || ag > 12) directPoll(); }
   } catch (e) { if (!K) kMode = 'offline'; }
   kBusy = false; setStatus();
 }
@@ -154,8 +179,8 @@ function setStatus() {
   const age = kAge();
   if (kMode === 'offline' && !K) { k.className = 'pill off'; k.lastChild.textContent = 'Kalshi OFFLINE'; }
   else if (age == null) { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi…'; }
-  else if (age < 40) { k.className = 'pill on'; k.lastChild.textContent = 'Kalshi odds · ' + Math.max(0, Math.round(age)) + 's old'; }
-  else if (age < 120) { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi odds slow · ' + Math.round(age) + 's old'; }
+  else if (age < 40) { k.className = 'pill on'; k.lastChild.textContent = 'Kalshi odds · ' + Math.max(0, Math.round(age)) + 's old' + (K && K.direct ? ' · direct' : ''); }
+  else if (age < 120) { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi odds slow · ' + Math.round(age) + 's old' + (K && K.direct ? ' · direct' : ''); }
   else { k.className = 'pill off'; k.lastChild.textContent = 'Kalshi feed STALE · ' + Math.round(age / 60) + 'm old'; }
 }
 setInterval(setStatus, 1000);
