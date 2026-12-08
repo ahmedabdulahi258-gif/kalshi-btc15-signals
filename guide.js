@@ -2,7 +2,7 @@
 (function (root) {
   const SIDE = s => s;
   const TH = {
-    lockP: 0.97, lockFlip: 0.03, lockHoldMs: 8000, lockMinZ: 2.0,   // LOCKED: raw model P(leader) >= 97%, flip chance <= 3%, |z| >= 2.0, sustained 8s
+    lockP: 0.97, lockFlip: 0.03, lockHoldMs: 6000, lockMinZ: 2.0,   // LOCKED: raw model P(leader) >= 97%, flip chance <= 3%, |z| >= 2.0, sustained 8s
     unlockP: 0.90, unlockFlip: 0.10,                                 // downgrade a lock only if clearly broken
     exitP: 0.52, exitFlip: 0.40, exitPressure: 0.65,                 // EXIT: entered-side P < 52%, flip chance > 40%, or opposite pressure >= 65% near strike
     tpPrice: 0.90
@@ -19,10 +19,16 @@
     const flip = sg.flipChance;
     const zAbs = Math.abs(sg.z || 0);
     // ---- LOCKED evaluation ----
-    const lockCond = pRawLead >= TH.lockP && flip <= TH.lockFlip && zAbs >= TH.lockMinZ && o.left > 0.05;
+    // LOCKED (confluence): (a) model/time math strong: unshrunk P(leader) >= 94% and |z| >= 1.6
+    // (b) chart/pressure confirm (o.lockChk from Confluence.lockCheck). Both must hold for 6s. (a) without (b) => NEARLY LOCKED.
+    const lk = o.lockChk || null;
+    const mathOk = lk ? lk.mathOk : (pRawLead >= TH.lockP && zAbs >= TH.lockMinZ);
+    const confirmOk = lk ? lk.confirmOk : true;
+    const lockCond = mathOk && confirmOk && o.left > 0.05;
+    const nearly = !G.locked && mathOk && !confirmOk && o.left > 0.05;
     if (!G.locked) {
-      if (lockCond) { if (G.lockSince == null) G.lockSince = now; if (now - G.lockSince >= TH.lockHoldMs) { G.locked = leader; G.lockedSide = leader; G.lockBroken = false;
-          push(G, 'LOCKED', `LOCKED · ${SIDE(leader)}: model ${(pRawLead * 100).toFixed(1)}% for ${SIDE(leader)}, flip chance ${(flip * 100).toFixed(1)}%, held ${Math.round((now - G.lockSince) / 1000)}s`, now); } }
+      if (lockCond) { if (G.lockSince == null) G.lockSince = now; if (now - G.lockSince >= TH.lockHoldMs) { G.locked = leader; G.lockedSide = leader; G.lockBroken = false; G.lockConf = lk ? lk.conf : null;
+          push(G, 'LOCKED', `LOCKED · ${SIDE(leader)}: model ${(pRawLead * 100).toFixed(1)}% for ${SIDE(leader)}, ${zAbs.toFixed(1)}σ from strike, chart/pressure confirm, held ${Math.round((now - G.lockSince) / 1000)}s`, now); } }
       else G.lockSince = null;
     }
     if (G.locked) {
@@ -58,7 +64,7 @@
         if (!(G.locked && G.locked === e) && bid != null && bid >= TH.tpPrice) tp = true;
       }
     }
-    return view(G, o, { exitReason, tp, leader, pRawLead });
+    return view(G, o, { exitReason, tp, leader, pRawLead, nearly });
   }
   function view(G, o, x) {
     let state, side = null;
@@ -66,7 +72,7 @@
     else if (G.entered && G.exited) { state = 'EXIT'; side = G.entered; }
     else if (G.entered) { state = (o.now - G.entryTime < 8000) ? 'ENTER' : 'HOLD'; side = G.entered; }
     else state = 'NONE';
-    return { state, side, G, tp: !!(x && x.tp), lockPending: !G.locked && G.lockSince != null, lockBroken: G.lockBroken };
+    return { nearly: !!(x && x.nearly), lockChk: o.lockChk || null, state, side, G, tp: !!(x && x.tp), lockPending: !G.locked && G.lockSince != null, lockBroken: G.lockBroken };
   }
   const api = { create, step, TH, SIDE };
   if (typeof module !== 'undefined') module.exports = api; else root.Guide = api;

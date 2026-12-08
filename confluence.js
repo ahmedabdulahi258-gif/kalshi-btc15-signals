@@ -132,6 +132,40 @@
     };
     return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
   }
+
+  // ---- LOCKED confluence check ----
+  // (a) model/time math: unshrunk P(leader) >= 94% and |z| >= 1.6 sigma of the remaining move
+  // (b) chart/pressure confirm: 1m EMA trend not against leader, no strong (>=65%) opposite pressure on 1 MIN or 3 MIN,
+  //     and no opposing zone sitting between price and the strike.
+  const LT = { lockP: 0.94, lockZ: 1.6, oppPress: 0.65, holdMs: 6000 };
+  function lockCheck(o) {
+    const { c1, strike, spot } = o, P = o.p || {};
+    const leader = spot >= strike ? 'UP' : 'DOWN';
+    const pLead = leader === 'UP' ? o.pUpRaw : 1 - o.pUpRaw;
+    const z = Math.abs(o.z || 0);
+    const mathOk = pLead >= LT.lockP && z >= LT.lockZ;
+    const missing = [], ok = [];
+    const closes = c1.map(b => b.c), e9 = ema(closes, 9), e21 = ema(closes, 21);
+    let trendAgainst = false;
+    if (e9 && e21) { const a = e9[e9.length - 1], b = e21[e21.length - 1], ap = e9[e9.length - 4] ?? e9[0];
+      const up = a > b && a > ap, dn = a < b && a < ap; trendAgainst = leader === 'UP' ? dn : up; }
+    (trendAgainst ? missing : ok).push(trendAgainst ? '1m trend is against ' + leader : '1m trend not against ' + leader);
+    const opp = v => v == null ? null : (leader === 'UP' ? 1 - v : v);
+    const o1 = opp(P.m1), o3 = opp(P.m3);
+    const pressAgainst = (o1 != null && o1 >= LT.oppPress) || (o3 != null && o3 >= LT.oppPress);
+    (pressAgainst ? missing : ok).push(pressAgainst ? `strong opposite pressure (1 MIN ${Math.round((o1 ?? 0) * 100)}% / 3 MIN ${Math.round((o3 ?? 0) * 100)}% against)` : 'pressure bars not strongly against');
+    const zd = o.zones && o.zones.demand, zs = o.zones && o.zones.supply;
+    let zoneBetween = false;
+    if (leader === 'UP') zoneBetween = !!(zd && zd.top < spot && zd.bot > strike);
+    else zoneBetween = !!(zs && zs.bot > spot && zs.top < strike);
+    (zoneBetween ? missing : ok).push(zoneBetween ? 'opposing zone between price and strike' : 'no opposing zone between price and strike');
+    // confidence: model strength (pLead) blended with how many of the 3 confirmations hold
+    const confShare = ok.length / 3;
+    let conf = 0.6 * Math.max(0, Math.min(1, pLead)) + 0.4 * confShare;
+    if (!mathOk) conf = Math.min(conf, 0.6);
+    conf = Math.max(0.02, Math.min(0.99, conf));
+    return { leader, pLead, z, mathOk, confirmOk: missing.length === 0, missing, ok, conf, label: conf >= 0.85 ? 'HIGH' : conf >= 0.7 ? 'MEDIUM' : 'LOW' };
+  }
   // exit helpers: pressure flipped hard against side (>=65% opposite on LIVE and 1 MIN), chart trend break (EMA9/21 against side)
   function exitSignals(o, side) {
     const P = o.p || {}, opp = v => v == null ? null : (side === 'UP' ? 1 - v : v);
@@ -141,6 +175,6 @@
     if (e9 && e21) { const a = e9[e9.length - 1], b = e21[e21.length - 1]; chartBreak = side === 'UP' ? a < b : a > b; }
     return { pressureFlip, chartBreak };
   }
-  const api = { evaluate, exitSignals, TH, ema };
+  const api = { evaluate, exitSignals, lockCheck, TH, LT, ema };
   if (typeof module !== 'undefined') module.exports = api; else root.Confluence = api;
 })(typeof self !== 'undefined' ? self : this);

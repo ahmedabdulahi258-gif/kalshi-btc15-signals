@@ -64,6 +64,11 @@ function serverConfluence(m, sg) {
   return Confluence.evaluate({ c1, c5: c5FromTrades(), strike: m.strike, spot: S.spot, atr1m: z.atr, p: pressObj(), zones: { demand: z.demand, supply: z.supply },
     model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
 }
+function serverLock(m, sg) {
+  const c1 = S.c1; if (c1.length < 25 || !m.strike || !S.spot || sg.pUpRaw == null) return null;
+  const z = CI.zones1m(c1, S.spot);
+  return Confluence.lockCheck({ c1, strike: m.strike, spot: S.spot, p: pressObj(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z });
+}
 function guideTick() {
   const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
   const left = (Date.parse(m.close) - Date.now()) / 60e3; if (left <= 0) return;
@@ -72,8 +77,8 @@ function guideTick() {
   const n0 = GG.log.length, t0 = GG.ticker;
   const cf = serverConfluence(m, sg);
   const ex = GG.entered ? Confluence.exitSignals({ p: pressObj(), c1: S.c1 }, GG.entered) : {};
-  Guide.step(GG, { ticker: m.ticker, now: Date.now(), sg, left, liveBuy: pressureW(10e3), yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true,
-    confluenceCall: cf.call, confluenceReason: cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak });
+  const gvR = Guide.step(GG, { ticker: m.ticker, now: Date.now(), sg, left, liveBuy: pressureW(10e3), yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true,
+    confluenceCall: cf.call, confluenceReason: cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak, lockChk: serverLock(m, sg) });
   S.cf = cf;
   let e = H.entries.find(x => x.ticker === m.ticker);
   if (!e) {
@@ -81,11 +86,15 @@ function guideTick() {
     e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null };
     H.entries.unshift(e);
   }
+  const nearlySide = gvR && gvR.nearly && gvR.lockChk ? gvR.lockChk.leader : null;
+  if (!e && nearlySide) { e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', result: null }; H.entries.unshift(e); }
+  if (e && nearlySide && !e.nearly) { e.nearly = nearlySide; e.nearlyMissing = gvR.lockChk.missing; saveH(); }
   const fresh = GG.ticker === t0 ? GG.log.slice(n0) : GG.log;
   if (fresh.length) {
     e.guide = e.guide || [];
     for (const x of fresh) e.guide.push({ t: new Date(x.t).toISOString(), state: x.state, reason: x.reason });
     if (GG.locked) { e.locked = GG.locked; e.lockedAt = e.lockedAt || new Date().toISOString(); }
+    if (GG.locked && e.lockConf == null && GG.lockConf != null) e.lockConf = +GG.lockConf.toFixed(3);
     if (fresh.some(x => x.state === 'LOCK LOST')) e.lockLost = true;
     if (GG.entered && !e.entered) { e.entered = GG.entered; e.entryPrice = GG.entryPrice; e.rule = 'confluence-v1';
       if (S.cf) { const c = GG.entered === 'UP' ? S.cf.confUp : S.cf.confDn; e.entryConf = c != null ? +c.toFixed(3) : null; e.entryConfLabel = GG.entered === 'UP' ? S.cf.labelUp : S.cf.labelDn; } }
@@ -123,6 +132,7 @@ function stats() {
   const fav = c.filter(e => e.kalshiFav === e.result).length;
   return { settledCalls: n, correct: ok, accuracy: n ? ok / n : null, kalshiFavAccuracy: n ? fav / n : null,
     locks: (() => { const l = H.entries.filter(e => e.locked && e.result); return { n: l.length, ok: l.filter(e => e.lockCorrect).length }; })(),
+    nearly: (() => { const l = H.entries.filter(e => e.nearly && !e.locked && e.result); return { n: l.length, ok: l.filter(e => e.nearly === e.result).length }; })(),
 confBuckets: (() => { const b = { HIGH: [0, 0], MEDIUM: [0, 0], LOW: [0, 0] }; for (const e of H.entries) if (e.entered && e.result && e.entryConfLabel) { b[e.entryConfLabel][1]++; if (e.entered === e.result) b[e.entryConfLabel][0]++; } return b; })(),
     pendingCalls: H.entries.filter(e => (e.call === 'UP' || e.call === 'DOWN') && !e.result).length, noEdgeMarkets: H.entries.filter(e => e.call === 'NO EDGE').length, coinFlipMarkets: H.entries.filter(e => e.call === 'COIN FLIP').length };
 }

@@ -266,7 +266,7 @@ function ui() {
   lastCf = cf;
   const ex = GG.entered ? Confluence.exitSignals({ p: pressObjC(), c1: bars1m() }, GG.entered) : {};
   let gv = Guide.step(GG, { ticker: m.ticker, now: nowEx(), sg, left, liveBuy, yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true,
-    confluenceCall: cf && cf.call, confluenceReason: cf ? (cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '') : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak });
+    confluenceCall: cf && cf.call, confluenceReason: cf ? (cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '') : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak, lockChk: clientLock(m, sg) });
   if (sim) gv = simView(sim, gv, sg);
   renderGuidance(gv, sg, m);
   if (sim) { conf.classList.add('hide'); flip.classList.add('hide'); }
@@ -284,6 +284,11 @@ let lastCf = null;
 const bars1m = () => [...c1.values()].filter(c => c.o != null && c.c != null && isFinite(c.h) && isFinite(c.l)).sort((a, b) => a.t - b.t).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
 const bars5s = () => [...c5.values()].filter(c => c.o != null && c.c != null).sort((a, b) => a.t - b.t).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
 const pressObjC = () => ({ live: pressure(10e3)?.buy ?? null, m1: pressure(60e3)?.buy ?? null, m3: pressure(180e3)?.buy ?? null, book: bookImb });
+function clientLock(m, sg) {
+  const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null || sg.pUpRaw == null) return null;
+  const z = ConfInputs.zones1m(c1b, spot);
+  return Confluence.lockCheck({ c1: c1b, strike: m.strike, spot, p: pressObjC(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z });
+}
 function clientConfluence(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
@@ -321,6 +326,13 @@ function renderConfluence(gv) {
   let side = gv.side || cf.call || null;
   if (!side) side = (cf.confUp >= cf.confDn) ? 'UP' : 'DOWN';
   const c = side === 'UP' ? cf.confUp : cf.confDn, lab = side === 'UP' ? cf.labelUp : cf.labelDn;
+  const lk = gv.lockChk;
+  if (lk && (gv.state === 'LOCKED' || gv.nearly)) {
+    const c = gv.state === 'LOCKED' && gv.G.lockConf != null ? Math.max(gv.G.lockConf, lk.conf) : lk.conf;
+    cb.innerHTML = `Lock confidence: ${Math.round(c * 100)}% <span class="lab ${c >= 0.85 ? 'HIGH' : c >= 0.7 ? 'MEDIUM' : 'LOW'}">${c >= 0.85 ? 'HIGH' : c >= 0.7 ? 'MEDIUM' : 'LOW'}</span> <small style="font-size:12px;color:var(--mut)">${gv.state === 'LOCKED' ? 'LOCKED' : 'NEARLY LOCKED'} · ${lk.leader}</small>`;
+    fb.innerHTML = `<div class="col"><div class="hd">Lock checks</div><div class="i">${lk.mathOk ? '✅' : '❌'} Model/time math: ${(lk.pLead * 100).toFixed(1)}% for ${lk.leader}, ${lk.z.toFixed(1)}σ from strike (needs ≥94%, ≥1.6σ)</div>` + lk.ok.map(x => `<div class="i">✅ ${x}</div>`).join('') + lk.missing.map(x => `<div class="i">❌ ${x}</div>`).join('') + `</div>`;
+    return;
+  }
   const show = !!lastCf;
   cb.innerHTML = show ? `Confidence: ${Math.round(c * 100)}% <span class="lab ${lab}">${lab}</span> <small style="font-size:12px;color:var(--mut)">${side}</small>` : '';
   const col = s => {
@@ -356,7 +368,8 @@ function renderGuidance(gv, sg, m) {
     title = sg.call === 'COIN FLIP' ? "COIN FLIP — DON'T ENTER THIS ROUND" : 'NO EDGE — SKIP THIS ROUND';
     if (gv.lockBroken) subtxt = '⚠ Lock lost — conditions broke, no longer locked';
   }
-  if (gv.lockPending && st !== 'LOCKED') subtxt += (subtxt ? ' · ' : '') + 'Lock confirming… (needs 8s)';
+  if (gv.lockPending && st !== 'LOCKED') subtxt += (subtxt ? ' · ' : '') + 'Lock confirming… (needs 6s)';
+  if (gv.nearly && st !== 'LOCKED' && gv.lockChk) { cls += ' nearly'; title = 'NEARLY LOCKED · ' + gv.lockChk.leader; subtxt = 'Model/time says locked, but missing: ' + gv.lockChk.missing.join('; ') + (subtxt ? ' · ' + subtxt : ''); }
   if (gv.simulated) subtxt += ' · SIMULATED (debug)';
   sc.className = 'card sig ' + cls;
   main.textContent = title; sub.textContent = subtxt;
@@ -404,7 +417,7 @@ function drawSpark() {
 function history() {
   if (!K || !K.history) return;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
-  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div><div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
+  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div>${st.nearly ? `<div><b>${st.nearly.n ? Math.round(st.nearly.ok / st.nearly.n * 100) + '%' : '—'}</b><small>NEARLY LOCKED leader held · ${st.nearly.ok}/${st.nearly.n}</small></div>` : ''}<div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
   $('accSmall').textContent = st.pendingCalls ? st.pendingCalls + ' pending' : '';
   const rows = K.history.map(e => {
     const call = e.call === 'UP' ? '<span class="c-up">ENTER UP</span>' : e.call === 'DOWN' ? '<span class="c-down">ENTER DOWN</span>' : e.call === 'COIN FLIP' ? '<span class="c-flip">COIN FLIP skip</span>' : 'No edge skip';
@@ -412,7 +425,7 @@ function history() {
     const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
     const cf = e.entered ? `<small>confluence entry ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
-    const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (lock lost earlier)' : ''}</small>` : '';
+    const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (lock lost earlier)' : ''}${e.lockConf != null ? ' · lock conf ' + Math.round(e.lockConf * 100) + '%' : ''}</small>` : e.nearly ? `<small>NEARLY LOCKED · ${e.nearly}${e.result ? (e.nearly === e.result ? ' ✓ held' : ' ✗ flipped') : ''}</small>` : '';
     const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state}</small>`).join('');
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
