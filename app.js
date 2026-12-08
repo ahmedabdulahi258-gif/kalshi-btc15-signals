@@ -29,7 +29,10 @@ function applyTrade(map, step, tMs, px, sz, takerBuy, isRest1m) {
   c.h = Math.max(c.h, px); c.l = Math.min(c.l, px);
   if (tMs >= c.lt) { c.lt = tMs; c.lp = px; c.c = px; }
   if (takerBuy) c.buy += sz; else c.sell += sz;
+  { const bk = Math.round(px / BIN); (c.pb || (c.pb = {}))[bk] = (c.pb[bk] || 0) + (takerBuy ? sz : -sz); }
 }
+const BIN = 10; // $10 price bins for per-candle buy/sell by price
+const tape = [];   // [tMs, px, buy, sell] for the volume profile
 let live1 = false;
 function ingest(id, tMs, px, sz, makerSide, isLive) {
   live1 = !!isLive;
@@ -37,11 +40,12 @@ function ingest(id, tMs, px, sz, makerSide, isLive) {
   const takerBuy = makerSide === 'sell';           // maker 'sell' => aggressive buyer
   applyTrade(c5, 5, tMs, px, sz, takerBuy); applyTrade(c1, 60, tMs, px, sz, takerBuy);
   flow.push([tMs, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
+  tape.push([tMs, px, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   if (tMs < earliestFlowT) earliestFlowT = tMs;
   if (tMs >= lastTradeT) { lastTradeT = tMs; spot = px; if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
   dirty = true;
 }
-function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); }
+function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
 
 async function jget(u, hdr) { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return hdr ? [await r.json(), r.headers] : r.json(); }
 async function loadCandles() {
@@ -161,6 +165,7 @@ function barsFor(frame) {
       if (!a) m.set(k, a = { t: k, o: c.o, h: c.h, l: c.l, c: c.c, buy: 0, sell: 0, flowOk: true });
       a.h = Math.max(a.h, c.h); a.l = Math.min(a.l, c.l); a.c = c.c; a.buy += c.buy; a.sell += c.sell;
       if (c.t < flowFrom1m()) a.flowOk = false;
+      if (c.pb) { a.pb = a.pb || {}; for (const k in c.pb) a.pb[k] = (a.pb[k] || 0) + c.pb[k]; }
     }
     src = [...m.values()];
   }
@@ -236,6 +241,7 @@ function ui() {
   if (spot && m.strike) { const d = spot - m.strike; $('kDist').textContent = (d >= 0 ? '▲ ' : '▼ ') + fmt0(d) + (d >= 0 ? ' above' : ' below') + ' strike'; $('kDist').style.color = d >= 0 ? '#22c55e' : '#ef4444'; }
   const sg = Model.signal({ spot, strike: m.strike, minsLeft: left, sigma: sigmaNow() ?? K.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure(60e3)?.buy ?? null });
   lastSig = sg;
+  updateFlipBox(sg, m, left);
   if (sg.pUp != null) $('kModel').textContent = `Model: ${(sg.pUp * 100).toFixed(0)}% up · Kalshi YES ${Math.round(m.yesAsk * 100)}% (ask)`;
   const flip = $('sigFlip'), conf = $('sigConf');
   if (!m.strike) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR STRIKE'; $('sigReason').textContent = 'Kalshi hasn\'t published this round\'s target price yet.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
@@ -249,6 +255,37 @@ function ui() {
   $('sigReason').textContent = sg.reason + (sg.flipWarn && sg.call !== 'COIN FLIP' ? ' · Flip risk: ' + sg.flipWarn + '.' : '');
   const e = (K.history || []).find(x => x.ticker === m.ticker);
   $('sigLogged').textContent = e ? `Tracker logged this round at ${hhmmss(Date.parse(e.time))}: ${e.call === 'UP' || e.call === 'DOWN' ? 'ENTER ' + e.call : e.call + ' (skip)'}` : 'Tracker has not logged a call for this round yet.';
+}
+// ---------------- flip chance box + sparkline ----------------
+const flipHist = []; let flipRound = null;
+function updateFlipBox(sg, m, left) {
+  const o = $('fbOdds'), f = $('fbFlip'), sub = $('fbSub');
+  if (!m.strike || sg.pUp == null || sg.flipChance == null) { o.innerHTML = 'Up — / Down —'; f.textContent = 'Flip chance: —'; sub.innerHTML = '&nbsp;'; return; }
+  const up = sg.pUpShown * 100, dn = 100 - up;
+  o.innerHTML = `<span class="u">Up ${up.toFixed(0)}%</span> / <span class="d">Down ${dn.toFixed(0)}%</span>`;
+  const fc = sg.flipChance * 100;
+  f.textContent = 'Flip chance: ' + fc.toFixed(0) + '%';
+  f.className = 'fb-flip ' + (fc >= 35 ? 'hi' : fc <= 15 ? 'lo' : '');
+  const adj = sg.flowAdj ? (sg.flowAdj > 0 ? ' · flow favors ' : ' · flow against ') + sg.leadByPrice : '';
+  sub.textContent = `${sg.leadByPrice} leads (BTC ${sg.dist >= 0 ? 'above' : 'below'} strike) · chance ${sg.leadByPrice} loses by close${adj}`;
+  if (flipRound !== m.ticker) { flipRound = m.ticker; flipHist.length = 0; }
+  if (left > 0) { const t = nowEx(); if (!flipHist.length || t - flipHist[flipHist.length - 1][0] > 4000) flipHist.push([t, fc, Date.parse(m.open), Date.parse(m.close)]); }
+  drawSpark();
+}
+function drawSpark() {
+  const cv = $('flipSpark'); if (!cv) return; const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = 34;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, h);
+  if (flipHist.length < 2) return;
+  const t0 = flipHist[0][2], t1 = flipHist[0][3];
+  x.fillStyle = 'rgba(148,163,184,.7)'; x.font = '9px -apple-system,sans-serif'; x.textBaseline = 'top';
+  x.fillText('flip % · round ' + hhmm(t0) + '–' + hhmm(t1), 3, 1); x.textAlign = 'right'; x.fillText(flipHist[flipHist.length - 1][1].toFixed(0) + '%', w - 3, 1); x.textAlign = 'left';
+  const X = t => (t - t0) / (t1 - t0) * (w - 4) + 2, Y = v => h - 3 - v / 100 * (h - 6);
+  x.strokeStyle = 'rgba(148,163,184,.35)'; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(2, Y(50)); x.lineTo(w - 2, Y(50)); x.stroke(); x.setLineDash([]);
+  x.strokeStyle = '#fbbf24'; x.lineWidth = 1.6; x.beginPath();
+  flipHist.forEach((p, i) => i ? x.lineTo(X(p[0]), Y(p[1])) : x.moveTo(X(p[0]), Y(p[1]))); x.stroke();
+  const lp = flipHist[flipHist.length - 1]; x.fillStyle = '#fbbf24'; x.beginPath(); x.arc(X(lp[0]), Y(lp[1]), 2.6, 0, 7); x.fill();
+  x.strokeStyle = 'rgba(56,189,248,.5)'; x.setLineDash([2, 3]); const nx = X(nowEx()); x.beginPath(); x.moveTo(nx, 10); x.lineTo(nx, h - 1); x.stroke(); x.setLineDash([]);
 }
 function history() {
   if (!K || !K.history) return;
@@ -274,5 +311,133 @@ async function boot() {
   setInterval(tick, 250); setInterval(history, 2500); setTimeout(history, 1500);
 }
 boot();
-window.__dbg = () => ({ tf, spot, wsState, kMode, bars: lastBars.length, c5: c5.size, c1: c1.size, flow: flow.length, K: !!K, sig: lastSig });
+window.__dbg = () => ({ fh: flipHist.length,  zones: curZones.map(z => [z.type, Math.round(z.bot), Math.round(z.top), z.touches, z.tested, z.broken||false, +z.strength.toFixed(2), z.next||false]),  tf, spot, wsState, kMode, bars: lastBars.length, c5: c5.size, c1: c1.size, flow: flow.length, K: !!K, sig: lastSig });
+
+// ---------------- demand / supply zones (overlay canvas) ----------------
+let zonesOn = true, curZones = [], zTick = 0, nextDem = null, nextSup = null;
+const ZN = { 5: { swing: 5, look: 360 }, 60: { swing: 3, look: 180 }, 180: { swing: 2, look: 80 } };
+function atr(b, n = 14) { let s = 0, k = 0; for (let i = Math.max(1, b.length - n); i < b.length; i++) { s += Math.max(b[i].h - b[i].l, Math.abs(b[i].h - b[i - 1].c), Math.abs(b[i].l - b[i - 1].c)); k++; } return k ? s / k : 10; }
+function computeZones() {
+  const all = barsFor(tf), cfg = ZN[tf], b = all.slice(-cfg.look), n = b.length;
+  curZones = []; nextDem = nextSup = null; if (n < 12 || spot == null) { drawZones(); zonePanel(); return; }
+  const a = atr(b), hgt = Math.max(a * 0.45, spot * 0.00015), K_ = cfg.swing;
+  const cands = [];
+  for (let i = K_; i < n; i++) {
+    const lo = b[i].l, hi = b[i].h; let isLo = true, isHi = true;
+    for (let j = Math.max(0, i - K_); j < Math.min(n, i + K_ + 1); j++) { if (j === i) continue; if (b[j].l < lo) isLo = false; if (b[j].h > hi) isHi = false; }
+    if (isLo && i < n - 1) { // demand: base at swing low
+      const top = Math.min(Math.max(b[i].o, b[i].c), lo + hgt * 1.6);
+      cands.push({ type: 'demand', bot: lo, top: Math.max(top, lo + hgt * 0.5), i, t: b[i].t, touches: 1 });
+    }
+    if (isHi && i < n - 1) {
+      const bot = Math.max(Math.min(b[i].o, b[i].c), hi - hgt * 1.6);
+      cands.push({ type: 'supply', top: hi, bot: Math.min(bot, hi - hgt * 0.5), i, t: b[i].t, touches: 1 });
+    }
+  }
+  // merge overlapping same-type zones
+  const merged = [];
+  for (const z of cands.sort((x, y) => x.bot - y.bot)) {
+    const m = merged.find(q => q.type === z.type && z.bot <= q.top && z.top >= q.bot);
+    if (m) { m.bot = Math.min(m.bot, z.bot); m.top = Math.max(m.top, z.top); m.touches++; if (z.i > m.i) { m.i = z.i; m.t = z.t; } }
+    else merged.push({ ...z });
+  }
+  // buy/sell volume inside zone from per-trade price bins (taker side); touches & tested after formation
+  const flowFrom = flowFrom1m();
+  for (const z of merged) {
+    let buy = 0, sell = 0, haveFlow = false, touches = 0, tested = false, lastTouch = z.i;
+    for (let k = 0; k < n; k++) {
+      const c = b[k];
+      if (c.t >= flowFrom || tf === 5) haveFlow = haveFlow || !!c.pb;
+      if (c.pb) for (const bk in c.pb) { const p = +bk * BIN; if (p >= z.bot - BIN / 2 && p <= z.top + BIN / 2) { const v = c.pb[bk]; if (v > 0) buy += v; else sell -= v; } }
+    }
+    let inZone = false;
+    for (let k = z.i + 1; k < n; k++) {
+      const c = b[k], hit = c.l <= z.top && c.h >= z.bot;
+      if (hit && !inZone) { touches++; lastTouch = k; }
+      inZone = hit;
+      if (z.type === 'demand' && c.c < z.bot) z.broken = true;
+      if (z.type === 'supply' && c.c > z.top) z.broken = true;
+    }
+    z.touches = Math.max(1, touches + 1); z.buy = buy; z.sell = sell; z.haveFlow = haveFlow && (buy + sell) > 0;
+    z.tested = touches > 0; z.recency = n > 1 ? lastTouch / (n - 1) : 1; z.n = n;
+  }
+  let zones = merged.filter(z => !z.broken);
+  const maxVol = Math.max(1e-9, ...zones.map(z => z.type === 'demand' ? z.buy : z.sell));
+  for (const z of zones) {
+    const vol = z.haveFlow ? (z.type === 'demand' ? z.buy : z.sell) / maxVol : 0.35;
+    z.strength = 0.5 * vol + 0.25 * Math.min(1, z.touches / 3) + 0.25 * z.recency;
+  }
+  // keep the strongest few per side near price
+  const near = (z) => Math.abs((z.bot + z.top) / 2 - spot) <= spot * 0.012;
+  const pick = type => zones.filter(z => z.type === type && near(z)).sort((x, y) => y.strength - x.strength).slice(0, 4);
+  curZones = [...pick('demand'), ...pick('supply')];
+  // next predicted: nearest untested zone below (demand) / above (supply); rank by strength within reach
+  const pickNext = type => {
+    const pool = zones.filter(z => z.type === type && (type === 'demand' ? z.bot < spot : z.top > spot));
+    const dist = z => type === 'demand' ? Math.max(0, spot - z.top) : Math.max(0, z.bot - spot);
+    const R = Math.max(a * 10, spot * 0.004);
+    const within = pool.filter(z => dist(z) <= R);
+    const untested = within.filter(z => !z.tested);
+    const use = within;
+    const best = use.sort((x, y) => (y.strength - 0.9 * dist(y) / R + (y.tested ? 0 : 0.25)) - (x.strength - 0.9 * dist(x) / R + (x.tested ? 0 : 0.25)))[0] || null;
+    if (best) best.fallback = !!best.tested;
+    return best;
+  };
+  nextDem = pickNext('demand'); nextSup = pickNext('supply');
+  for (const z of curZones) z.next = false; for (const z of [nextDem, nextSup]) if (z) { z.next = true; if (!curZones.includes(z)) curZones.push(z); }
+  drawZones(); zonePanel();
+}
+function drawZones() {
+  const cv = $('zoneCv'); if (!cv || !chart) return; const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+  if (!zonesOn) return;
+  let pw = 60; try { pw = chart.priceScale('right').width(); } catch (e) {}
+  const plotR = W - pw, ts = chart.timeScale();
+  for (const z of curZones) {
+    const y1 = candleS.priceToCoordinate(z.top), y2 = candleS.priceToCoordinate(z.bot);
+    if (y1 == null || y2 == null) continue;
+    let x0 = ts.timeToCoordinate(z.t); if (x0 == null || x0 < 0) x0 = 0; if (x0 > plotR) continue;
+    const dem = z.type === 'demand', col = dem ? '34,197,94' : '239,68,68';
+    const top = Math.min(y1, y2), hgt = Math.max(3, Math.abs(y2 - y1));
+    x.fillStyle = `rgba(${col},${z.next ? 0.34 : 0.20})`; x.fillRect(x0, top, plotR - x0, hgt);
+    x.strokeStyle = `rgba(${col},${z.next ? 0.95 : 0.55})`; x.lineWidth = z.next ? 1.6 : 1; x.setLineDash(z.next ? [] : [4, 3]);
+    x.strokeRect(x0 + 0.5, top + 0.5, plotR - x0 - 1, hgt - 1); x.setLineDash([]);
+    const lbl = (z.next ? (dem ? 'NEXT DEMAND ' : 'NEXT SUPPLY ') : (dem ? 'Demand ' : 'Supply ')) + '$' + Math.round(z.bot).toLocaleString() + '–' + Math.round(z.top).toLocaleString();
+    x.font = (z.next ? 'bold ' : '') + '10px -apple-system,sans-serif'; x.textBaseline = 'middle';
+    const tw = x.measureText(lbl).width + 8, lx = Math.min(plotR - tw - 2, Math.max(x0 + 3, 3));
+    x.fillStyle = 'rgba(11,15,23,.78)'; x.fillRect(lx, top + hgt / 2 - 7, tw, 14);
+    x.fillStyle = `rgb(${col})`; x.fillText(lbl, lx + 4, top + hgt / 2 + 0.5);
+  }
+  drawProfile(x, plotR);
+}
+function drawProfile(x, plotR) {
+  if (!zonesOn || !tape.length) return;
+  const cut = Date.now() - 30 * 60e3, bins = new Map(); let mx = 0;
+  for (const [t, p, b, s] of tape) { if (t < cut) continue; const k = Math.round(p / BIN); const e = bins.get(k) || [0, 0]; e[0] += b; e[1] += s; bins.set(k, e); mx = Math.max(mx, e[0] + e[1]); }
+  if (!mx) return; const maxW = Math.min(48, plotR * 0.15);
+  for (const [k, [b, s]] of bins) {
+    const ya = candleS.priceToCoordinate(k * BIN + BIN / 2), yb = candleS.priceToCoordinate(k * BIN - BIN / 2);
+    if (ya == null || yb == null) continue; const top = Math.min(ya, yb), h = Math.max(1, Math.abs(yb - ya) - 1);
+    const wb = b / mx * maxW, ws = s / mx * maxW;
+    x.fillStyle = 'rgba(34,197,94,.55)'; x.fillRect(plotR - wb - ws, top, wb, h);
+    x.fillStyle = 'rgba(239,68,68,.55)'; x.fillRect(plotR - ws, top, ws, h);
+  }
+  x.fillStyle = 'rgba(203,213,225,.75)'; x.font = '9px -apple-system,sans-serif'; x.textBaseline = 'top'; x.textAlign = 'right';
+  x.fillText('vol·price', plotR - 3, 18); x.textAlign = 'left';
+}
+function zoneText(z, kind) {
+  if (!z) return `<b>${kind === 'demand' ? 'Next demand' : 'Next supply'}</b><small>No untested ${kind} zone ${kind === 'demand' ? 'below' : 'above'} price within reach on this timeframe.</small>`;
+  const mid = (z.bot + z.top) / 2, d = mid - spot, strike = K && K.market && K.market.strike;
+  const vs = strike ? (z.bot > strike ? 'above strike' : z.top < strike ? 'below strike' : 'straddles strike') : '';
+  const flow = z.haveFlow ? ` · ${kind === 'demand' ? 'buy' : 'sell'} vol ${(kind === 'demand' ? z.buy : z.sell).toFixed(2)} BTC` : '';
+  return `<b>${kind === 'demand' ? 'Next demand' : 'Next supply'} $${Math.round(z.bot).toLocaleString()}–$${Math.round(z.top).toLocaleString()}</b> <span style="color:var(--mut)">(${d >= 0 ? '+' : '−'}$${Math.abs(d).toFixed(0)} from price)</span><small>${vs ? vs + ' · ' : ''}strength ${(z.strength * 100).toFixed(0)}/100 · ${z.touches} touch${z.touches > 1 ? 'es' : ''}${flow}${z.fallback ? ' · already tested (no untested zone in reach)' : ' · untested'} · estimate</small>`;
+}
+function zonePanel() {
+  $('zpTf').textContent = tf === 5 ? '5s' : tf === 60 ? '1m' : '3m';
+  $('zDem').innerHTML = zoneText(nextDem, 'demand'); $('zSup').innerHTML = zoneText(nextSup, 'supply');
+}
+$('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('on', zonesOn); drawZones(); });
+setInterval(() => { try { computeZones(); } catch (e) { console.error('E:zones', e.message); } }, 2000);
+setInterval(() => { if (zonesOn) drawZones(); }, 500);
 })();

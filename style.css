@@ -42,3 +42,16 @@ main{max-width:900px;margin:auto;padding:0 10px 30px;display:flex;flex-direction
 tr.skip td{color:var(--mut)}.c-up{color:var(--g);font-weight:800}.c-down{color:var(--r);font-weight:800}.c-flip{color:var(--a);font-weight:700}.ok{color:var(--g)}.bad{color:var(--r)}
 td small{display:block;color:var(--mut);font-size:11px}
 .about p{margin:6px 0;color:#b6c0cf;font-size:13px}.disc{color:#fbbf24!important}
+
+.flipbox{margin:10px auto 2px;max-width:420px;background:rgba(11,15,23,.55);border:1px solid var(--line);border-radius:12px;padding:8px 10px 4px}
+.fb-odds{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums}.fb-odds .u{color:var(--g)}.fb-odds .d{color:var(--r)}
+.fb-flip{font-size:26px;font-weight:900;margin-top:2px;color:#e5e7eb;font-variant-numeric:tabular-nums}
+.fb-flip.hi{color:#fbbf24}.fb-flip.lo{color:#86efac}
+.fb-sub{font-size:11px;color:var(--mut)}
+#flipSpark{width:100%;height:34px;display:block;margin-top:2px}
+#zoneCv{position:absolute;inset:0;pointer-events:none;z-index:2}
+#znBtn{margin-left:8px}
+.zgrid{display:grid;gap:8px}@media(min-width:700px){.zgrid{grid-template-columns:1fr 1fr}}
+.zrow{border-radius:10px;padding:8px 10px;font-size:14px;border:1px solid var(--line);background:#0f1520}
+.zrow.dem{border-left:4px solid var(--g)}.zrow.sup{border-left:4px solid var(--r)}
+.zrow b{font-size:16px}.zrow small{display:block;color:var(--mut);font-size:12px;margin-top:2px}

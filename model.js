@@ -42,7 +42,16 @@
     let flipWarn = null;
     if (pressure != null) { const against = lead === 'UP' ? 1 - pressure : pressure; if (against >= 0.58 && pLead < 0.88) flipWarn = `${(against * 100).toFixed(0)}% of recent trades are going against the ${lead} side`; }
     if (!flipWarn && pLead < 0.70) flipWarn = `${lead} is only ${(pLead * 100).toFixed(0)}% likely — price is close to the strike for ${tl} of volatility`;
-    const out = { pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead };
+    // Leading side = where BTC is now vs strike (by price). Flip chance = prob. it ends on the other side at settlement.
+    const leadByPrice = spot >= strike ? 'UP' : 'DOWN';
+    let pHold = leadByPrice === 'UP' ? pUp : 1 - pUp;        // model prob. leader holds
+    let flowAdj = 0;
+    if (pressure != null) { // small tilt: flow supporting the leader up to +6 pts, against it up to -6 pts
+      const support = leadByPrice === 'UP' ? pressure : 1 - pressure; flowAdj = (support - 0.5) * 0.12;
+      pHold = Math.min(0.985, Math.max(0.015, pHold + flowAdj));
+    }
+    const flipChance = 1 - pHold;
+    const out = { pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead, leadByPrice, flipChance, pHold, flowAdj, pUpShown: leadByPrice === 'UP' ? pHold : 1 - pHold };
     const kv = v => (v * 100).toFixed(0) + '¢';
     if (kUp == null) return { ...out, call: 'NO EDGE', conf: null, reason: base + '; no Kalshi odds yet. Model says ' + (pUp * 100).toFixed(0) + '% up.' };
     if (minsLeft < 0.75) return { ...out, call: 'NO EDGE', conf: null, reason: `${base}; too close to settlement to call. Model ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)}.` };

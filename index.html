@@ -17,6 +17,7 @@
 <main>
 <section id="signal" class="card sig wait">
   <div class="sig-main" id="sigMain">LOADING…</div>
+  <div class="flipbox" id="flipBox"><div class="fb-odds" id="fbOdds">Up — / Down —</div><div class="fb-flip" id="fbFlip">Flip chance: —</div><div class="fb-sub" id="fbSub">&nbsp;</div><canvas id="flipSpark" height="34"></canvas></div>
   <div class="sig-badges"><span id="sigConf" class="badge hide"></span><span id="sigFlip" class="badge warn hide">⚠ FLIP LIKELY</span></div>
   <div class="sig-reason" id="sigReason">Connecting to live feeds…</div>
   <div class="sig-logged" id="sigLogged"></div>
@@ -42,10 +43,16 @@
 </section>
 
 <section class="card chartcard">
-  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="5">5s</button><button data-tf="60" class="on">1m</button><button data-tf="180">3m</button></div>
+  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="5">5s</button><button data-tf="60" class="on">1m</button><button data-tf="180">3m</button><button id="znBtn" class="on">Zones</button></div>
   <small id="legend" class="legend">&nbsp;</small></div>
-  <div id="chartWrap"><div id="chart"></div><div id="vS" class="vline"><span>START</span></div><div id="vE" class="vline"><span>END</span></div></div>
+  <div id="chartWrap"><div id="chart"></div><div id="vS" class="vline"><span>START</span></div><div id="vE" class="vline"><span>END</span></div><canvas id="zoneCv"></canvas></div>
   <div class="cap">Pinch / drag to zoom &amp; pan · press &amp; hold for crosshair · dashed amber = strike · blue lines = 15‑min window · bars below = buy−sell volume per candle</div>
+</section>
+
+<section class="card" id="zonePanel">
+  <div class="row-h"><b>Next predicted zones</b><small>estimate · based on <span id="zpTf">1m</span> chart</small></div>
+  <div class="zgrid"><div class="zrow dem" id="zDem">—</div><div class="zrow sup" id="zSup">—</div></div>
+  <div class="cap">Nearest untested demand zone below price and supply zone above it, ranked by buy/sell volume, touches and recency. “Untested” = price hasn't revisited it since it formed. An estimate of where a reaction is likely, not a guarantee.</div>
 </section>
 
 <section class="card">
@@ -60,8 +67,9 @@
   <p>Model: P(up) = Φ( ln(BTC ÷ strike) ÷ (σ·√T) ), where σ is recent 1‑minute BTC volatility and T is the time left (adjusted because Kalshi settles on a 60‑second average). It is shrunk 8% toward 50/50 for model risk and compared with Kalshi's ask price. <b>ENTER UP/DOWN</b> only when the model favors a side ≥60% <i>and</i> beats Kalshi's price by ≥6 points. <b>COIN FLIP</b> when the model is 45–55%, too flip‑prone to call, or disagrees with Kalshi by 25+ points (usually the model is missing something). <b>FLIP LIKELY</b> appears when the leader is under 70% or most recent trades are pushing against it.</p>
   <p class="disc"><b>Informational only — not financial advice.</b> This site does not place trades and has no Kalshi login. Spot price is Coinbase; Kalshi settles on CF Benchmarks' BRTI, so small differences are normal. Past accuracy doesn't predict future results; prediction markets can lose money.</p>
 </section>
+
 </main>
 <script src="lwc.js"></script>
 <script src="model.js?v=3"></script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=9"></script>
 </body></html>
