@@ -23,7 +23,8 @@
     // (T-1)*s^2 + 1*s^2/3  (T in minutes)  -> effective minutes:
     const T = Math.max(minsLeft - 1, 0) + 1 / 3;
     const z = Math.log(spot / strike) / (sigma * Math.sqrt(T));
-    let pUp = 0.5 + 0.92 * (Phi(z) - 0.5); // 8% shrink toward 50/50 for model risk
+    const pUpRaw = Phi(z); // unshrunk; used for LOCKED confirmation (shrunk value tops out at 96%)
+    let pUp = 0.5 + 0.92 * (pUpRaw - 0.5); // 8% shrink toward 50/50 for model risk
     pUp = Math.min(0.985, Math.max(0.015, pUp));
     const dist = spot - strike, tl = minsLeft >= 1 ? Math.floor(minsLeft) + ' min' : Math.max(0, Math.round(minsLeft * 60)) + 's';
     const base = `BTC ${fmt$(dist)} ${dist >= 0 ? 'above' : 'below'} strike with ${tl} left`;
@@ -51,7 +52,7 @@
       pHold = Math.min(0.985, Math.max(0.015, pHold + flowAdj));
     }
     const flipChance = 1 - pHold;
-    const out = { pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead, leadByPrice, flipChance, pHold, flowAdj, pUpShown: leadByPrice === 'UP' ? pHold : 1 - pHold };
+    const out = { pUpRaw, z, spot, strike, pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead, leadByPrice, flipChance, pHold, flowAdj, pUpShown: leadByPrice === 'UP' ? pHold : 1 - pHold };
     const kv = v => (v * 100).toFixed(0) + '¢';
     if (kUp == null) return { ...out, call: 'NO EDGE', conf: null, reason: base + '; no Kalshi odds yet. Model says ' + (pUp * 100).toFixed(0) + '% up.' };
     if (minsLeft < 0.75) return { ...out, call: 'NO EDGE', conf: null, reason: `${base}; too close to settlement to call. Model ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)}.` };

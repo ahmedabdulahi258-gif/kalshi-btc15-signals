@@ -64,3 +64,12 @@ td small{display:block;color:var(--mut);font-size:11px}
 #znBtn{white-space:nowrap;padding-left:8px;padding-right:8px;font-size:12px}
 @media(max-width:420px){.legend{flex-basis:100%}}
 .row-h{flex-wrap:wrap}
+
+.sig.locked{border-color:#eab308;background:linear-gradient(#2e2606,#131a26)}.sig.locked .sig-main{color:#facc15}
+.sig.exit{border-color:#f97316;background:linear-gradient(#331505,#131a26)}.sig.exit .sig-main{color:#fb923c}
+.sig.hold.up,.sig.hold.down{}
+.sig-sub{margin-top:6px;font-size:15px;font-weight:700;color:#e5e7eb}
+.sig-sub:empty{display:none}
+.tlog{margin-top:8px;font-size:12px;color:#aeb8c8;text-align:left;display:inline-block}
+.tlog div{padding:1px 0}.tlog b{color:#e5e7eb}
+.mute{cursor:pointer;color:var(--tx)}

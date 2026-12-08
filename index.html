@@ -11,6 +11,7 @@
   <div class="status">
     <span id="stWs" class="pill off"><i></i><span>BTC feed…</span></span>
     <span id="stK" class="pill off"><i></i><span>Kalshi…</span></span>
+    <button id="muteBtn" class="pill mute" type="button">🔔 Sound</button>
   </div>
 </header>
 
@@ -20,7 +21,9 @@
   <div class="flipbox" id="flipBox"><div class="fb-odds" id="fbOdds">Up — / Down —</div><div class="fb-flip" id="fbFlip">Flip chance: —</div><div class="fb-sub" id="fbSub">&nbsp;</div><canvas id="flipSpark" height="34"></canvas></div>
   <div class="sig-badges"><span id="sigConf" class="badge hide"></span><span id="sigFlip" class="badge warn hide">⚠ FLIP LIKELY</span></div>
   <div class="sig-reason" id="sigReason">Connecting to live feeds…</div>
+  <div class="sig-sub" id="sigSub"></div>
   <div class="sig-logged" id="sigLogged"></div>
+  <div class="tlog" id="tlog"></div>
 </section>
 
 <section class="grid">
@@ -72,6 +75,7 @@
 
 </main>
 <script src="lwc.js"></script>
+<script src="guide.js?v=1"></script>
 <script src="model.js?v=3"></script>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=15"></script>
 </body></html>

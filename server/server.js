@@ -2,7 +2,7 @@
 // Role: (1) relay Kalshi public market data to the browser with CORS (Kalshi blocks browser CORS),
 //       (2) log signals + settle them for the history/accuracy table.
 const fs = require('fs'), http = require('http'), path = require('path');
-const M = require('../model.js');
+const M = require('../model.js'), Guide = require('../guide.js');
 const K = 'https://api.elections.kalshi.com/trade-api/v2', SERIES = 'KXBTC15M', PORT = +process.env.PORT || 8799;
 const HIST = path.join(__dirname, 'history.json');
 const log = m => console.log(new Date().toISOString(), m);
@@ -22,6 +22,7 @@ function ws() {
     const cut = Date.now() - 120e3; while (S.trades.length && S.trades[0][0] < cut) S.trades.shift(); } };
   w.onclose = () => setTimeout(ws, 2000); w.onerror = () => { try { w.close() } catch (e) {} };
 }
+const pressureW = ms => { const c = Date.now() - ms; let b = 0, s = 0; for (const t of S.trades) if (t[0] >= c) { s += t[1]; b += t[2]; } return b + s > 0 ? b / (b + s) : null; };
 const pressure = () => { const c = Date.now() - 60e3; let b = 0, s = 0; for (const t of S.trades) if (t[0] >= c) { s += t[1]; b += t[2]; } return b + s > 0 ? b / (b + s) : null; };
 
 async function pollCandles() {
@@ -43,6 +44,31 @@ function currentSignal() {
   return M.signal({ spot: S.spot, strike: m.strike, minsLeft: (Date.parse(m.close) - Date.now()) / 60e3, sigma: S.sigma,
     yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure() });
 }
+const GG = Guide.create();
+function guideTick() {
+  const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
+  const left = (Date.parse(m.close) - Date.now()) / 60e3; if (left <= 0) return;
+  if (Date.now() - S.kalshiAt > 30000) return;
+  const sg = M.signal({ spot: S.spot, strike: m.strike, minsLeft: left, sigma: S.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressureW(30e3) });
+  const n0 = GG.log.length, t0 = GG.ticker;
+  Guide.step(GG, { ticker: m.ticker, now: Date.now(), sg, left, liveBuy: pressureW(10e3), yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true });
+  let e = H.entries.find(x => x.ticker === m.ticker);
+  if (!e) {
+    if (!GG.log.length) return;
+    e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null };
+    H.entries.unshift(e);
+  }
+  const fresh = GG.ticker === t0 ? GG.log.slice(n0) : GG.log;
+  if (fresh.length) {
+    e.guide = e.guide || [];
+    for (const x of fresh) e.guide.push({ t: new Date(x.t).toISOString(), state: x.state, reason: x.reason });
+    if (GG.locked) { e.locked = GG.locked; e.lockedAt = e.lockedAt || new Date().toISOString(); }
+    if (fresh.some(x => x.state === 'LOCK LOST')) e.lockLost = true;
+    if (GG.entered && !e.entered) { e.entered = GG.entered; e.entryPrice = GG.entryPrice; }
+    if (GG.exited) e.exited = true;
+    saveH();
+  }
+}
 const logged = () => H.entries.find.bind(H.entries);
 function logger() {
   const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
@@ -63,13 +89,15 @@ async function settle() {
     if (e.result || Date.now() < Date.parse(e.close) + 20e3) continue;
     try { const r = (await j(`${K}/markets/${e.ticker}`)).market; if (r.result === 'yes' || r.result === 'no') {
       e.result = r.result === 'yes' ? 'UP' : 'DOWN'; e.settleValue = r.expiration_value || null;
-      e.correct = (e.call !== 'UP' && e.call !== 'DOWN') ? null : e.call === e.result; saveH(); log('SETTLED ' + e.ticker + ' ' + e.result + ' call=' + e.call); } } catch (err) { log('settle ' + err.message); }
+      e.correct = (e.call !== 'UP' && e.call !== 'DOWN') ? null : e.call === e.result;
+      if (e.locked) e.lockCorrect = e.locked === e.result; saveH(); log('SETTLED ' + e.ticker + ' ' + e.result + ' call=' + e.call); } } catch (err) { log('settle ' + err.message); }
   }
 }
 function stats() {
   const c = H.entries.filter(e => (e.call === 'UP' || e.call === 'DOWN') && e.result), n = c.length, ok = c.filter(e => e.correct).length;
   const fav = c.filter(e => e.kalshiFav === e.result).length;
   return { settledCalls: n, correct: ok, accuracy: n ? ok / n : null, kalshiFavAccuracy: n ? fav / n : null,
+    locks: (() => { const l = H.entries.filter(e => e.locked && e.result); return { n: l.length, ok: l.filter(e => e.lockCorrect).length }; })(),
     pendingCalls: H.entries.filter(e => (e.call === 'UP' || e.call === 'DOWN') && !e.result).length, noEdgeMarkets: H.entries.filter(e => e.call === 'NO EDGE').length, coinFlipMarkets: H.entries.filter(e => e.call === 'COIN FLIP').length };
 }
 const state = () => ({ serverTime: Date.now(), kalshiAt: S.kalshiAt, market: S.market, spot: S.spot, sigma: S.sigma, signal: currentSignal(),
@@ -84,7 +112,8 @@ if (require.main === module) {
     if (q.url.startsWith('/health')) { r.writeHead(200, h); return r.end('{"ok":true}'); }
     r.writeHead(404, h); r.end('{}');
   }).listen(PORT, '127.0.0.1', () => log('signals server on ' + PORT));
-  ws(); pollCandles(); setInterval(pollCandles, 30e3);
+  ws(); pollCandles();
+  setInterval(guideTick, 1000); setInterval(pollCandles, 30e3);
   (async function l() { await pollKalshi(); logger(); setTimeout(l, 3000); })();
   setInterval(() => { logger(); settle(); }, 5000);
 }

@@ -259,15 +259,74 @@ function ui() {
   if (!m.strike) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR STRIKE'; $('sigReason').textContent = 'Kalshi hasn\'t published this round\'s target price yet.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
   if (!fresh) { sc.className = 'card sig wait'; main.textContent = 'PAUSED — ODDS OFFLINE'; $('sigReason').textContent = 'Kalshi odds are stale or unavailable, so no signal. BTC price & chart below are still live.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
   if (left <= 0) { sc.className = 'card sig wait'; main.textContent = 'ROUND SETTLING…'; $('sigReason').textContent = 'Waiting for the next 15‑minute round.'; flip.classList.add('hide'); conf.classList.add('hide'); return; }
-  const cls = { UP: 'up', DOWN: 'down', 'COIN FLIP': 'flip', 'NO EDGE': 'none' }[sg.call];
-  sc.className = 'card sig ' + cls;
-  main.textContent = sg.call === 'UP' ? 'ENTER UP ▲' : sg.call === 'DOWN' ? 'ENTER DOWN ▼' : sg.call === 'COIN FLIP' ? "COIN FLIP — DON'T ENTER THIS ROUND" : 'NO EDGE — SKIP THIS ROUND';
-  if (sg.conf != null) { conf.textContent = (sg.call === 'UP' || sg.call === 'DOWN' ? 'Confidence ' : 'Leans ' + sg.lead + ' · ') + (sg.conf * 100).toFixed(0) + '%'; conf.classList.remove('hide'); } else conf.classList.add('hide');
+  // ---------- guidance state machine ----------
+  const sim = new URLSearchParams(location.search).get('sim');
+  let liveBuy = pressure(10e3)?.buy ?? null;
+  let gv = Guide.step(GG, { ticker: m.ticker, now: nowEx(), sg, left, liveBuy, yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true });
+  if (sim) gv = simView(sim, gv, sg);
+  renderGuidance(gv, sg, m);
+  if (sim) { conf.classList.add('hide'); flip.classList.add('hide'); }
+  else if (sg.conf != null) { conf.textContent = (sg.call === 'UP' || sg.call === 'DOWN' ? 'Confidence ' : 'Leans ' + sg.lead + ' · ') + (sg.conf * 100).toFixed(0) + '%'; conf.classList.remove('hide'); } else conf.classList.add('hide');
   if (sg.flipWarn && sg.call !== 'COIN FLIP') flip.classList.remove('hide'); else flip.classList.add('hide');
   $('sigReason').textContent = sg.reason + (sg.flipWarn && sg.call !== 'COIN FLIP' ? ' · Flip risk: ' + sg.flipWarn + '.' : '');
   const e = (K.history || []).find(x => x.ticker === m.ticker);
   $('sigLogged').textContent = e ? `Tracker logged this round at ${hhmmss(Date.parse(e.time))}: ${e.call === 'UP' || e.call === 'DOWN' ? 'ENTER ' + e.call : e.call + ' (skip)'}` : 'Tracker has not logged a call for this round yet.';
 }
+// ---------------- guidance rendering ----------------
+const GG = Guide.create();
+const LS = s => s;
+function simView(sim, gv, sg) { // debug only (?sim=enter|hold|exit|locked|tp) — simulated, labelled on screen
+  const side = sim.endsWith('short') ? 'DOWN' : 'UP';
+  const G = { entered: side, entryPrice: 0.62, log: [{ t: nowEx() - 240e3, state: 'ENTER ' + LS(side), reason: 'Suggested entry ' + LS(side) + ' at 62¢ (Kalshi ask)' }] };
+  const base = sim.replace('short', '').replace('long', '');
+  Object.assign(sg, { pUp: side === 'UP' ? 0.8 : 0.2, pUpShown: side === 'UP' ? 0.8 : 0.2, flipChance: 0.2, leadByPrice: side, reason: 'SIMULATED debug state — model/flip numbers here are placeholders.' });
+  updateFlipBox(sg, K.market, 5);
+  if (base === 'exit') G.log.push({ t: nowEx() - 60e3, state: 'EXIT ' + LS(side), reason: 'EXIT ' + LS(side) + ' NOW: flip chance rose to 44%' });
+  if (base === 'locked') G.log.push({ t: nowEx() - 30e3, state: 'LOCKED', reason: 'LOCKED · ' + LS(side) + ': model 98.6% for ' + LS(side) + ', flip chance 1.4%, held 8s' });
+  const st = { enter: 'ENTER', hold: 'HOLD', exit: 'EXIT', locked: 'LOCKED', tp: 'HOLD' }[base] || 'HOLD';
+  return { state: st, side, G, tp: base === 'tp', simulated: true };
+}
+let lastAlertKey = null, muted = localStorage.getItem('muted') === '1';
+function alertUser(kind) {
+  if (muted) return;
+  try { navigator.vibrate && navigator.vibrate(kind === 'LOCKED' ? [120, 60, 120] : 150); } catch (e) {}
+  try {
+    const ac = alertUser.ac || (alertUser.ac = new (window.AudioContext || window.webkitAudioContext)());
+    const o = ac.createOscillator(), g = ac.createGain(); o.connect(g); g.connect(ac.destination);
+    o.frequency.value = kind === 'EXIT' ? 420 : kind === 'LOCKED' ? 880 : 660; g.gain.value = 0.08;
+    o.start(); o.stop(ac.currentTime + 0.18);
+  } catch (e) {}
+}
+function renderGuidance(gv, sg, m) {
+  const sc = $('signal'), main = $('sigMain'), sub = $('sigSub');
+  const st = gv.state, side = gv.side, L = side ? LS(side) : '';
+  let cls = '', title = '', subtxt = '';
+  if (st === 'LOCKED') { cls = 'locked'; title = '🔒 LOCKED · ' + L; subtxt = 'hold till the timer runs out'; }
+  else if (st === 'EXIT') { cls = 'exit'; title = 'EXIT ' + L + ' NOW'; const last = gv.G.log.filter(x => x.state.startsWith('EXIT')).pop(); subtxt = last ? last.reason.replace(/^EXIT \w+ NOW: /, '') : ''; }
+  else if (st === 'ENTER' || st === 'HOLD') {
+    cls = (st === 'HOLD' ? 'hold ' : '') + (side === 'UP' ? 'up' : 'down');
+    title = st === 'ENTER' ? (side === 'UP' ? 'ENTER UP ▲' : 'ENTER DOWN ▼') : 'HOLD ' + L;
+    const ep = gv.G.entryPrice != null ? Math.round(gv.G.entryPrice * 100) + '¢' : '—';
+    subtxt = (st === 'HOLD' ? 'Entered ' + L + ' at ' + ep + ' · side still leads and edge holds' : 'Suggested entry ' + L + ' at ' + ep + ' (Kalshi ask)');
+    if (gv.tp) subtxt += ' · 💰 Take profit available: Kalshi bid for ' + L + ' is 90¢+ and not locked yet';
+  } else {
+    cls = { UP: 'up', DOWN: 'down', 'COIN FLIP': 'flip', 'NO EDGE': 'none' }[sg.call] || 'none';
+    title = sg.call === 'COIN FLIP' ? "COIN FLIP — DON'T ENTER THIS ROUND" : 'NO EDGE — SKIP THIS ROUND';
+    if (gv.lockBroken) subtxt = '⚠ Lock lost — conditions broke, no longer locked';
+  }
+  if (gv.lockPending && st !== 'LOCKED') subtxt += (subtxt ? ' · ' : '') + 'Lock confirming… (needs 8s)';
+  if (gv.simulated) subtxt += ' · SIMULATED (debug)';
+  sc.className = 'card sig ' + cls;
+  main.textContent = title; sub.textContent = subtxt;
+  // alerts on transitions
+  const key = m.ticker + '|' + st + '|' + (gv.G.exited ? 'x' : '');
+  if (lastAlertKey !== null && key !== lastAlertKey && ['ENTER', 'EXIT', 'LOCKED'].includes(st) && !gv.simulated) alertUser(st);
+  lastAlertKey = key;
+  const log = gv.G.log || [];
+  $('tlog').innerHTML = log.length ? '<b>This round:</b>' + log.map(x => `<div>${hhmmss(x.t)} · <b>${x.state}</b> — ${x.reason.replace(/^(ENTER|EXIT|LOCKED)[^:]*: /, '')}</div>`).join('') : '';
+}
+$('muteBtn').addEventListener('click', e => { muted = !muted; localStorage.setItem('muted', muted ? '1' : '0'); e.currentTarget.textContent = muted ? '🔕 Muted' : '🔔 Sound'; try { if (!muted) alertUser('ENTER'); } catch (x) {} });
+if (muted) $('muteBtn').textContent = '🔕 Muted';
 // ---------------- flip chance box + sparkline ----------------
 const flipHist = []; let flipRound = null;
 function updateFlipBox(sg, m, left) {
@@ -302,14 +361,16 @@ function drawSpark() {
 function history() {
   if (!K || !K.history) return;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
-  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div><div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
+  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div><div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div><div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
   $('accSmall').textContent = st.pendingCalls ? st.pendingCalls + ' pending' : '';
   const rows = K.history.map(e => {
     const call = e.call === 'UP' ? '<span class="c-up">ENTER UP</span>' : e.call === 'DOWN' ? '<span class="c-down">ENTER DOWN</span>' : e.call === 'COIN FLIP' ? '<span class="c-flip">COIN FLIP skip</span>' : 'No edge skip';
     const isCall = e.call === 'UP' || e.call === 'DOWN';
     const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
-    return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
+    const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (lock lost earlier)' : ''}</small>` : '';
+    const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state}</small>`).join('');
+    return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
   document.querySelector('#hist tbody').innerHTML = rows.join('') || '<tr><td colspan="4" style="color:var(--mut)">No rounds logged yet — the tracker logs one line per 15‑minute round.</td></tr>';
 }
