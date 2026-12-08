@@ -16,11 +16,16 @@ watchdog() {
       echo "$(date -u +%FT%TZ) watchdog: server health check failed, restarting server" >> server/server.log
       kill_exact "server/server.js"
     fi
-    # 3) publisher hung? local newest slot file older than 60s
-    newest=$(ls -t server/datarepo/s/*.json 2>/dev/null | head -1)
-    if [ -n "$newest" ]; then
-      age=$(( $(date +%s) - $(stat -c %Y "$newest") ))
-      if [ "$age" -gt 60 ]; then echo "$(date -u +%FT%TZ) watchdog: publisher stale ${age}s, restarting publisher" >> server/publisher.log; kill_exact "server/publisher.js"; fi
+    # 3) publisher hung? judge by the LAST SUCCESSFUL PUSH in diag/pub.jsonl (the local slot file is written BEFORE the push,
+    #    so its mtime can look fresh while the push is stuck). If >45s: kill publisher + leftover git children; the loop restarts it.
+    lastok=$(grep '"ok":1' diag/pub.jsonl 2>/dev/null | tail -1 | sed -E 's/.*"t":([0-9]+).*/\1/')
+    if [ -n "$lastok" ]; then
+      page=$(( $(date +%s) - lastok / 1000 ))
+      if [ "$page" -gt 45 ]; then
+        echo "$(date -u +%FT%TZ) watchdog: no successful push for ${page}s, restarting publisher" >> server/publisher.log
+        kill_exact "server/publisher.js"
+        for g in $(pgrep -f "git.*datarepo.*push|git-remote-https|git send-pack"); do kill -9 "$g" 2>/dev/null; done
+      fi
     fi
   done
 }

@@ -131,22 +131,43 @@ function acceptK(j, slot) {
   K = j; if (slot != null) kSlot = slot; kMode = 'ok'; dirty = true;
   try { localStorage.setItem(LS_K, JSON.stringify(j)); } catch (e) {}
 }
-// Source #2 (independent of the box): Kalshi's public API read straight from the browser through the keyless r.jina.ai reader (CORS-enabled).
+// Source #2 (independent of the box): Kalshi's public API read from the browser through the keyless r.jina.ai reader (CORS-enabled; limit ~20 req/min).
 const mkViewC = m => ({ ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time, yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars, last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title, status: m.status });
+// deterministic Kalshi ticker for the 15-min round that closes at closeMs (Eastern time)
+function etTickerC(closeMs) { const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: '2-digit', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(closeMs)).map(x => [x.type, x.value])); return `KXBTC15M-${p.year}${p.month.toUpperCase()}${p.day}${p.hour}${p.minute}-${p.minute}`; }
+async function jinaJson(url) {
+  const t = await (await fetchT('https://r.jina.ai/' + url + (url.includes('?') ? '&' : '?') + '_=' + Date.now(), 9000)).text();
+  const i = t.indexOf('{'), k = t.lastIndexOf('}');
+  if (i < 0 || k < i) throw new Error('no json');
+  return JSON.parse(t.slice(i, k + 1));
+}
 async function directPoll() {
   if (directBusy && Date.now() - directAt < 15000) return;
-  if (Date.now() - directAt < 5000 + Math.min(directFails, 6) * 5000) return;
+  if (Date.now() - directAt < 5000 + Math.min(directFails, 4) * 4000) return;
   directBusy = true; directAt = Date.now();
   try {
-    const u = 'https://api.elections.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100&_=' + Date.now();
-    const t = await (await fetchT('https://r.jina.ai/' + u, 8000)).text();
-    const d = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)), now = nowEx();
-    const ms = (d.markets || []).filter(x => x.close_time && Date.parse(x.close_time) > now).sort((x, y) => Date.parse(x.close_time) - Date.parse(y.close_time));
-    const m = ms.find(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time)) || ms[0];
+    const now = nowEx();
+    let ms = [];
+    try { ms = (await jinaJson('https://api.elections.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100')).markets || []; } catch (e) { ms = []; }
+    // discover the current round by its deterministic ticker if the list is empty or has nothing covering now (rollover gap)
+    const covers = ms.some(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time));
+    if (!covers) {
+      const c0 = Math.ceil((now + 500) / 900000) * 900000;
+      for (const c of [c0, c0 + 900000]) {
+        try { const r = (await jinaJson('https://api.elections.kalshi.com/trade-api/v2/markets/' + etTickerC(c))).market; if (r && r.ticker) ms.push(r); } catch (e) {}
+        if (ms.some(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time))) break;
+      }
+    }
+    const ok = ms.filter(x => x && x.close_time && Date.parse(x.close_time) > now - 60000 && ['active', 'open', 'closed', 'settled', 'determined'].includes(x.status || 'active'));
+    const uniq = [...new Map(ok.map(x => [x.ticker, x])).values()].sort((x, y) => Date.parse(x.close_time) - Date.parse(y.close_time));
+    const live = uniq.filter(x => Date.parse(x.close_time) > now);
+    const m = live.find(x => Date.parse(x.open_time) <= now) || live[0] || uniq[uniq.length - 1];
     if (!m) throw new Error('no market');
-    const nx = ms.find(x => Date.parse(x.open_time) >= Date.parse(m.close_time));
-    const nk = { ...(K || {}), market: mkViewC(m), nextMarket: nx ? mkViewC(nx) : null, kalshiAt: now, direct: true };
-    if (!K || (K.kalshiAt || 0) < now - 3000) { K = nk; kSrc = 'direct'; kMode = 'ok'; dirty = true; try { localStorage.setItem(LS_K, JSON.stringify(K)); } catch (e) {} }
+    const nx = live.find(x => Date.parse(x.open_time) >= Date.parse(m.close_time));
+    const nk = { ...(K || {}), market: mkViewC(m), nextMarket: nx ? mkViewC(nx) : null, kalshiAt: Date.now(), direct: true };
+    // take the direct data when the relay's odds are older than 12s, or when the relay's market is a finished round
+    const relayOld = !K || !K.market || (K.kalshiAt || 0) < Date.now() - 12000 || Date.parse(K.market.close) <= Date.now();
+    if (relayOld) { K = nk; kSrc = 'direct'; kMode = 'ok'; dirty = true; try { localStorage.setItem(LS_K, JSON.stringify(K)); } catch (e) {} }
     directFails = 0;
   } catch (e) { directFails++; }
   directBusy = false;
