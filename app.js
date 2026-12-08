@@ -143,7 +143,7 @@ async function jinaJson(url) {
 }
 async function directPoll() {
   if (directBusy && Date.now() - directAt < 15000) return;
-  if (Date.now() - directAt < 5000 + Math.min(directFails, 4) * 4000) return;
+  if (Date.now() - directAt < 6500 + Math.min(directFails, 3) * 5000) return;
   directBusy = true; directAt = Date.now();
   try {
     const now = nowEx();
@@ -189,12 +189,12 @@ async function kPoll() { // newest immutable 4s-slot files (each URL is fetched 
       } catch (e) {}
     }
     if (!best && K && kSlot && kSlot < top - 40) kMode = 'stale';
-    { const ag = kAge(); if (ag == null || ag > 12) directPoll(); }
+    { const ag = kAge(); if (ag == null || ag > 8 || (K && K.market && Date.parse(K.market.close) <= Date.now())) directPoll(); }
   } catch (e) { if (!K) kMode = 'offline'; }
   kBusy = false; setStatus();
 }
 setInterval(kPoll, 3000);
-setInterval(() => { try { const ag = kAge(); if (ag == null || ag > 12) directPoll(); } catch (e) {} }, 3000);   // independent of kPoll so a stuck relay read can't block the direct source
+setInterval(() => { try { const ag = kAge(); if (ag == null || ag > 8 || (K && K.market && Date.parse(K.market.close) <= Date.now())) directPoll(); } catch (e) {} }, 2500);   // independent of kPoll so a stuck relay read can't block the direct source
 function wake() { kBusy = false; directBusy = false; directAt = 0; try { kPoll(); directPoll(); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 window.addEventListener('online', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
