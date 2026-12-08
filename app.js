@@ -115,16 +115,34 @@ const RAW = 'https://raw.githubusercontent.com/ahmedabdulahi258-gif/kalshi-btc15
 let K = null, kMode = 'connecting', exOff = 0, kBusy = false, kSlot = 0;
 const nowEx = () => Date.now() + exOff;                     // exchange-synced clock (fixes phone clock skew)
 const kAge = () => K ? (nowEx() - K.kalshiAt) / 1000 : null; // seconds since the relay last read Kalshi
+const LS_K = 'btc15_lastK';
+try { const c = JSON.parse(localStorage.getItem(LS_K) || 'null'); if (c && c.market) { K = c; kMode = 'cached'; } } catch (e) {}
+function acceptK(j, slot) {
+  if (!j) return;
+  // never replace a known market with a blank one while the known round is still running
+  if (K && K.market && !j.market && Date.parse(K.market.close) > nowEx() - 20000) j = { ...j, market: K.market };
+  if (K && j.market && K.market && j.publishedAt && K.publishedAt && j.publishedAt < K.publishedAt) return;
+  K = j; if (slot != null) kSlot = slot; kMode = 'ok'; dirty = true;
+  try { localStorage.setItem(LS_K, JSON.stringify(j)); } catch (e) {}
+}
 async function kPoll() { // newest immutable 4s-slot files (each URL is fetched fresh; slots not yet published are skipped)
   if (kBusy) return; kBusy = true;
   try {
-    const top = Math.floor((nowEx() - 5000) / 4000), tries = [top, top - 1, top - 2, top - 3].filter(s => s > kSlot);
+    const top = Math.floor((Date.now() - 4000) / 4000);   // box clock ~ real clock; search a wide window so clock skew / slow publishes don't blank the page
+    const tries = []; for (let i = 0; i < 12; i++) tries.push(top - i);
     const res = await Promise.all(tries.map(s => fetch(RAW + s + '.json', { cache: 'no-store' }).then(r => r.ok ? r.json().then(j => [s, j]) : null).catch(() => null)));
     const best = res.filter(Boolean).sort((x, y) => y[0] - x[0])[0];
-    if (best) { kSlot = best[0]; K = best[1]; kMode = 'ok'; dirty = true; }
-    else if (!K) { const r = await fetch(RAW + (top - 5) + '.json', { cache: 'no-store' }); if (r.ok) { K = await r.json(); kSlot = top - 5; kMode = 'ok'; dirty = true; } }
-    if (!best && K && kSlot < top - 40) kMode = 'stale';
-  } catch (e) { kMode = 'offline'; }
+    if (best) acceptK(best[1], best[0]);
+    else if (!K || !K.market) {
+      // fallback: ask GitHub's API which slot files exist (CORS ok; rate-limited so only when we have nothing)
+      try {
+        const l = await (await fetch('https://api.github.com/repos/ahmedabdulahi258-gif/kalshi-btc15-signals/contents/s?ref=data', { cache: 'no-store' })).json();
+        const slots = l.map(x => +x.name.replace('.json', '')).filter(Boolean).sort((a, b) => b - a);
+        if (slots.length) { const r = await fetch(RAW + slots[0] + '.json', { cache: 'no-store' }); if (r.ok) acceptK(await r.json(), slots[0]); }
+      } catch (e) {}
+    }
+    if (!best && K && kSlot && kSlot < top - 40) kMode = 'stale';
+  } catch (e) { if (!K) kMode = 'offline'; }
   kBusy = false; setStatus();
 }
 setInterval(kPoll, 3000);
@@ -241,9 +259,10 @@ function ui() {
   $('kSpot').textContent = fmtP(spot);
   drawBars();
   setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
-  const m = K && K.market, sc = $('signal'), main = $('sigMain');
+  let m = K && K.market; const sc = $('signal'), main = $('sigMain');
+  if (K && K.nextMarket && (!m || Date.parse(m.close) <= nowEx()) && Date.parse(K.nextMarket.open) <= nowEx() && nowEx() < Date.parse(K.nextMarket.close)) m = K.nextMarket;
   const fresh = K && kAge() < 60;
-  if (!m) { sc.className = 'card sig wait'; main.textContent = 'WAITING FOR MARKET'; $('sigReason').textContent = 'No open 15‑minute market found yet.'; return; }
+  if (!m) { sc.className = 'card sig wait'; main.textContent = K ? 'WAITING FOR NEXT ROUND' : 'CONNECTING TO KALSHI ODDS…'; $('sigReason').textContent = K ? 'No open 15‑minute market in the latest data — retrying automatically.' : 'Loading Kalshi odds from the relay… retrying automatically.'; return; }
   const closeMs = Date.parse(m.close), left = (closeMs - nowS()) / 60e3, total = (closeMs - Date.parse(m.open)) / 60e3;
   $('kStrike').textContent = m.strike ? fmtP(m.strike) : 'TBD';
   $('kWin').textContent = hhmm(Date.parse(m.open)) + ' → ' + hhmm(closeMs);

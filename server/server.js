@@ -36,14 +36,32 @@ async function pollBook() {
       S.book = bd + ak > 0 ? bd / (bd + ak) : null; S.bookAt = Date.now(); }
   } catch (e) { log('book ' + e.message); }
 }
+const MK_CACHE = path.join(__dirname, 'market_cache.json');
+try { const c = JSON.parse(fs.readFileSync(MK_CACHE, 'utf8')); if (c && c.market) { S.market = c.market; S.nextMarket = c.nextMarket || null; } } catch (e) {}
+const mkView = m => ({ ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time,
+  yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars,
+  last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title, status: m.status });
 async function pollKalshi() {
   try {
-    const ms = (await j(`${K}/markets?series_ticker=${SERIES}&status=open`)).markets.sort((a, b) => a.close_time < b.close_time ? -1 : 1);
-    const m = ms.find(x => Date.parse(x.close_time) > Date.now()) || null;
-    if (m) S.market = { ticker: m.ticker, strike: m.floor_strike || null, open: m.open_time, close: m.close_time,
-      yesBid: +m.yes_bid_dollars, yesAsk: +m.yes_ask_dollars, noBid: +m.no_bid_dollars, noAsk: +m.no_ask_dollars,
-      last: +m.last_price_dollars, volume: +m.volume_fp, oi: +m.open_interest_fp, title: m.title };
-    S.kalshiAt = Date.now();
+    // status=open returns the tradable market(s); also ask without status filter as a fallback (may include the next round)
+    let ms = [];
+    try { ms = (await j(`${K}/markets?series_ticker=${SERIES}&status=open&limit=100`)).markets || []; } catch (e) { log('kalshi open ' + e.message); }
+    if (!ms.length) { try { ms = ((await j(`${K}/markets?series_ticker=${SERIES}&limit=200`)).markets || []).filter(x => ['active', 'open'].includes(x.status)); } catch (e) { log('kalshi all ' + e.message); } }
+    const now = Date.now();
+    ms = ms.filter(x => x.close_time && Date.parse(x.close_time) > now).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time));
+    // current = open_time <= now < close_time; otherwise the next upcoming one
+    const cur = ms.find(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time));
+    const m = cur || ms[0] || null;
+    if (m) {
+      S.market = mkView(m);
+      const nx = ms.find(x => Date.parse(x.open_time) >= Date.parse(m.close_time));
+      S.nextMarket = nx ? mkView(nx) : (S.nextMarket && Date.parse(S.nextMarket.open) >= Date.parse(m.close_time) ? S.nextMarket : null);
+      S.kalshiAt = now;
+      try { fs.writeFileSync(MK_CACHE, JSON.stringify({ market: S.market, nextMarket: S.nextMarket })); } catch (e) {}
+    } else if (S.market && Date.parse(S.market.close) <= now && S.nextMarket && Date.parse(S.nextMarket.open) <= now && now < Date.parse(S.nextMarket.close)) {
+      S.market = S.nextMarket; S.nextMarket = null; S.kalshiAt = now;   // rollover to the known next round
+    }
+    // if nothing found and cached market still within its window, keep it (never blank while a round is live)
   } catch (e) { log('kalshi ' + e.message); }
 }
 function currentSignal() {
@@ -137,7 +155,7 @@ confBuckets: (() => { const b = { HIGH: [0, 0], MEDIUM: [0, 0], LOW: [0, 0] }; f
     pendingCalls: H.entries.filter(e => (e.call === 'UP' || e.call === 'DOWN') && !e.result).length, noEdgeMarkets: H.entries.filter(e => e.call === 'NO EDGE').length, coinFlipMarkets: H.entries.filter(e => e.call === 'COIN FLIP').length };
 }
 const state = () => ({ serverTime: Date.now(), kalshiAt: S.kalshiAt, market: S.market, spot: S.spot, sigma: S.sigma, signal: currentSignal(),
-  history: H.entries.slice(0, 60), stats: stats(), confluence: S.cf || null });
+  history: H.entries.slice(0, 60), stats: stats(), confluence: S.cf || null, nextMarket: S.nextMarket || null });
 module.exports = { state };
 
 if (require.main === module) {
