@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17">
+<title>BTC 15-min Signals · Kalshi</title>
+<link rel="stylesheet" href="style.css?v=1">
+</head><body>
+<header>
+  <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
+  <div class="status">
+    <span id="stWs" class="pill off"><i></i><span>BTC feed…</span></span>
+    <span id="stK" class="pill off"><i></i><span>Kalshi…</span></span>
+  </div>
+</header>
+
+<main>
+<section id="signal" class="card sig wait">
+  <div class="sig-main" id="sigMain">LOADING…</div>
+  <div class="sig-badges"><span id="sigConf" class="badge hide"></span><span id="sigFlip" class="badge warn hide">⚠ FLIP LIKELY</span></div>
+  <div class="sig-reason" id="sigReason">Connecting to live feeds…</div>
+  <div class="sig-logged" id="sigLogged"></div>
+</section>
+
+<section class="grid">
+  <div class="card kpi"><label>BTC live (Coinbase)</label><b id="kSpot">—</b><small id="kDist">&nbsp;</small></div>
+  <div class="card kpi"><label>Strike / target</label><b id="kStrike">—</b><small id="kWin">&nbsp;</small></div>
+  <div class="card kpi"><label>Time left</label><b id="kLeft">—</b><div class="prog"><div id="kProg"></div></div></div>
+  <div class="card kpi"><label>Kalshi odds</label>
+    <div class="odds"><span class="yes">YES <b id="kYes">—</b></span><span class="no">NO <b id="kNo">—</b></span></div>
+    <small id="kModel">&nbsp;</small></div>
+</section>
+
+<section class="card">
+  <div class="row-h"><b>Buy vs sell pressure</b><small>taker trades, live</small></div>
+  <div class="pbar big"><div id="p1b" class="buy"></div><div id="p1s" class="sell"></div><span id="p1bt" class="lbl l"></span><span id="p1st" class="lbl r"></span></div>
+  <div class="cap">Last 1 minute</div>
+  <div class="pbar"><div id="p5b" class="buy"></div><div id="p5s" class="sell"></div><span id="p5bt" class="lbl l"></span><span id="p5st" class="lbl r"></span></div>
+  <div class="cap">Last 5 minutes</div>
+  <div class="pbar thin"><div id="pob" class="buy"></div><div id="pos" class="sell"></div><span id="pobt" class="lbl l"></span><span id="post" class="lbl r"></span></div>
+  <div class="cap">Order book: bids vs asks within 0.1% of price</div>
+</section>
+
+<section class="card chartcard">
+  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="5">5s</button><button data-tf="60" class="on">1m</button><button data-tf="180">3m</button></div>
+  <small id="legend" class="legend">&nbsp;</small></div>
+  <div id="chartWrap"><div id="chart"></div><div id="vS" class="vline"><span>START</span></div><div id="vE" class="vline"><span>END</span></div></div>
+  <div class="cap">Pinch / drag to zoom &amp; pan · press &amp; hold for crosshair · dashed amber = strike · blue lines = 15‑min window · bars below = buy−sell volume per candle</div>
+</section>
+
+<section class="card">
+  <div class="row-h"><b>Signal history</b><small id="accSmall"></small></div>
+  <div class="acc" id="acc"></div>
+  <div class="tablewrap"><table id="hist"><thead><tr><th>Round (local)</th><th>Call</th><th>Result</th><th></th></tr></thead><tbody></tbody></table></div>
+  <div class="cap">Only ENTER UP / ENTER DOWN calls count toward accuracy. Coin‑flip and no‑edge rounds are logged as skips and tracked separately. History starts when the tracker started and is recorded by a small always‑on helper.</div>
+</section>
+
+<section class="card about">
+  <b>How it works</b>
+  <p>Model: P(up) = Φ( ln(BTC ÷ strike) ÷ (σ·√T) ), where σ is recent 1‑minute BTC volatility and T is the time left (adjusted because Kalshi settles on a 60‑second average). It is shrunk 8% toward 50/50 for model risk and compared with Kalshi's ask price. <b>ENTER UP/DOWN</b> only when the model favors a side ≥60% <i>and</i> beats Kalshi's price by ≥6 points. <b>COIN FLIP</b> when the model is 45–55% (or too flip‑prone to call). <b>FLIP LIKELY</b> appears when the leader is under 70% or most recent trades are pushing against it.</p>
+  <p class="disc"><b>Informational only — not financial advice.</b> This site does not place trades and has no Kalshi login. Spot price is Coinbase; Kalshi settles on CF Benchmarks' BRTI, so small differences are normal. Past accuracy doesn't predict future results; prediction markets can lose money.</p>
+</section>
+</main>
+<script src="lwc.js"></script>
+<script src="model.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body></html>

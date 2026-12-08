@@ -1,0 +1,59 @@
+// Shared signal model (browser + box). INFORMATIONAL ONLY. No trading, no keys.
+(function (root) {
+  const Phi = x => { // standard normal CDF (Abramowitz-Stegun)
+    const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
+    const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    return x > 0 ? 1 - p : p;
+  };
+  // closes: 1-minute closes oldest->newest. Returns per-minute stdev of log returns.
+  function vol1m(closes) {
+    const c = closes.slice(-61), r = [];
+    for (let i = 1; i < c.length; i++) r.push(Math.log(c[i] / c[i - 1]));
+    if (r.length < 10) return null;
+    const ms = a => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
+    const long = ms(r), short = ms(r.slice(-15));
+    return Math.max(0.6 * short + 0.4 * long, 0.00008); // floor ~0.008%/min
+  }
+  const fmt$ = x => '$' + Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  // inputs: spot, strike, minsLeft, sigma(per-min), yesAsk, noAsk (0..1), pressure(0..1 buy share, optional)
+  function signal(o) {
+    const { spot, strike, minsLeft, sigma, yesAsk, noAsk, pressure } = o;
+    if (!(spot > 0) || !(strike > 0) || sigma == null) return { call: 'NO EDGE', conf: null, reason: 'Waiting for data…', pUp: null };
+    // Settlement = avg of last 60s of BRTI vs strike. Variance of that average from now:
+    // (T-1)*s^2 + 1*s^2/3  (T in minutes)  -> effective minutes:
+    const T = Math.max(minsLeft - 1, 0) + 1 / 3;
+    const z = Math.log(spot / strike) / (sigma * Math.sqrt(T));
+    let pUp = 0.5 + 0.92 * (Phi(z) - 0.5); // 8% shrink toward 50/50 for model risk
+    pUp = Math.min(0.985, Math.max(0.015, pUp));
+    const dist = spot - strike, tl = minsLeft >= 1 ? Math.floor(minsLeft) + ' min' : Math.max(0, Math.round(minsLeft * 60)) + 's';
+    const base = `BTC ${fmt$(dist)} ${dist >= 0 ? 'above' : 'below'} strike with ${tl} left`;
+    const kUp = yesAsk != null ? yesAsk : null, kDn = noAsk != null ? noAsk : null;
+    const eUp = kUp != null ? pUp - kUp : null, eDn = kDn != null ? (1 - pUp) - kDn : null;
+    const MINP = 0.60; // only call a side the model itself favors
+    const EDGE = 0.06; // 6 pts: covers ~1-2c fee + model error
+    const flow = side => { // pressure comment
+      if (pressure == null) return '';
+      const b = pressure * 100;
+      if (side === 'UP') return b >= 55 ? '; buyers dominating (' + b.toFixed(0) + '% buys)' : b <= 45 ? '; caution: sellers dominating (' + (100 - b).toFixed(0) + '% sells)' : '';
+      return b <= 45 ? '; sellers dominating (' + (100 - b).toFixed(0) + '% sells)' : b >= 55 ? '; caution: buyers dominating (' + b.toFixed(0) + '% buys)' : '';
+    };
+    const lead = pUp >= 0.5 ? 'UP' : 'DOWN', pLead = Math.max(pUp, 1 - pUp);
+    // Flip risk: chance the leader is on the wrong side at settlement (model) or flow is pushing against it.
+    let flipWarn = null;
+    if (pressure != null) { const against = lead === 'UP' ? 1 - pressure : pressure; if (against >= 0.58 && pLead < 0.88) flipWarn = `${(against * 100).toFixed(0)}% of recent trades are going against the ${lead} side`; }
+    if (!flipWarn && pLead < 0.70) flipWarn = `${lead} is only ${(pLead * 100).toFixed(0)}% likely — price is close to the strike for ${tl} of volatility`;
+    const out = { pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead };
+    const kv = v => (v * 100).toFixed(0) + '¢';
+    if (kUp == null) return { ...out, call: 'NO EDGE', conf: null, reason: base + '; no Kalshi odds yet. Model says ' + (pUp * 100).toFixed(0) + '% up.' };
+    if (minsLeft < 0.75) return { ...out, call: 'NO EDGE', conf: null, reason: `${base}; too close to settlement to call. Model ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)}.` };
+    // COIN FLIP: model can't separate the sides (45-55%)
+    if (pUp > 0.45 && pUp < 0.55) return { ...out, call: 'COIN FLIP', conf: null, reason: `${base}; model is ${(pUp * 100).toFixed(0)}% up / ${((1 - pUp) * 100).toFixed(0)}% down — price is sitting on the strike, a coin flip. Don't enter this round.` };
+    if (eUp >= EDGE && pUp >= MINP && eUp >= eDn) return { ...out, call: 'UP', conf: pUp, reason: `${base}; model says ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)} (edge +${(eUp * 100).toFixed(0)} pts)${flow('UP')}` };
+    if (eDn >= EDGE && 1 - pUp >= MINP) return { ...out, call: 'DOWN', conf: 1 - pUp, reason: `${base}; model says ${((1 - pUp) * 100).toFixed(0)}% down vs Kalshi ${kv(kDn)} (edge +${(eDn * 100).toFixed(0)} pts)${flow('DOWN')}` };
+    // Flip-prone and priced fairly: also treat as don't-enter
+    if (pLead < 0.60) return { ...out, call: 'COIN FLIP', conf: null, reason: `${base}; model only ${(pLead * 100).toFixed(0)}% for ${lead} and no edge vs Kalshi ${kv(kUp)} — too flip-prone. Don't enter this round.` };
+    return { ...out, call: 'NO EDGE', conf: pLead, reason: `${base}; model ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)} — gap too small (needs ${(EDGE * 100).toFixed(0)}+ pts). Leans ${lead}.` };
+  }
+  const api = { Phi, vol1m, signal };
+  if (typeof module !== 'undefined') module.exports = api; else root.Model = api;
+})(typeof self !== 'undefined' ? self : this);
