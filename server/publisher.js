@@ -23,4 +23,4 @@ async function tick() {
   } catch (e) { if (++fails % 10 === 1) log('publish fail ' + String(e.stderr || e.message).slice(0, 200)); }
   busy = false;
 }
-tick(); setInterval(tick, 5e3);
+tick(); setInterval(tick, 4e3);
