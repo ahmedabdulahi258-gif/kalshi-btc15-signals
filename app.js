@@ -424,7 +424,7 @@ function history() {
     const isCall = e.call === 'UP' || e.call === 'DOWN';
     const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
-    const cf = e.entered ? `<small>confluence entry ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
+    const cf = e.entered ? `<small>${e.rule ? 'confluence entry' : 'guidance entry (old rule)'} ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
     const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (lock lost earlier)' : ''}${e.lockConf != null ? ' · lock conf ' + Math.round(e.lockConf * 100) + '%' : ''}</small>` : e.nearly ? `<small>NEARLY LOCKED · ${e.nearly}${e.result ? (e.nearly === e.result ? ' ✓ held' : ' ✗ flipped') : ''}</small>` : '';
     const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state}</small>`).join('');
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
