@@ -16,6 +16,12 @@ watchdog() {
       echo "$(date -u +%FT%TZ) watchdog: server health check failed, restarting server" >> server/server.log
       kill_exact "server/server.js"
     fi
+    # 2b) server polling stuck? last found:true poll in diag/srv.jsonl older than 45s => restart server
+    lastfound=$(grep '"found":true' diag/srv.jsonl 2>/dev/null | tail -1 | sed -E 's/.*"t":([0-9]+).*/\1/')
+    if [ -n "$lastfound" ]; then
+      sage=$(( $(date +%s) - lastfound / 1000 ))
+      if [ "$sage" -gt 45 ]; then echo "$(date -u +%FT%TZ) watchdog: server last successful Kalshi poll ${sage}s ago, restarting server" >> server/server.log; kill_exact "server/server.js"; fi
+    fi
     # 3) publisher hung? judge by the LAST SUCCESSFUL PUSH in diag/pub.jsonl (the local slot file is written BEFORE the push,
     #    so its mtime can look fresh while the push is stuck). If >45s: kill publisher + leftover git children; the loop restarts it.
     lastok=$(grep '"ok":1' diag/pub.jsonl 2>/dev/null | tail -1 | sed -E 's/.*"t":([0-9]+).*/\1/')
@@ -27,6 +33,9 @@ watchdog() {
         for g in $(pgrep -f "git.*datarepo.*push|git-remote-https|git send-pack"); do kill -9 "$g" 2>/dev/null; done
       fi
     fi
+    # 3b) pushes succeed but the DATA inside is old (server not refreshing Kalshi) => restart server
+    kd=$(grep '"ok":1' diag/pub.jsonl 2>/dev/null | tail -1 | sed -E 's/.*"kalshiAge":([0-9]+).*/\1/')
+    if [ -n "$kd" ] && [ "$kd" -gt 60000 ]; then echo "$(date -u +%FT%TZ) watchdog: published data is $((kd/1000))s old, restarting server" >> server/server.log; kill_exact "server/server.js"; fi
   done
 }
 server_loop &

@@ -75,7 +75,7 @@ async function pollKalshi() {
     }
     M_({ k: 'kalshi', ms: Date.now() - t0, n, used, found: !!m, err });
   } catch (e) { log('kalshi ' + e.message); M_({ k: 'kalshi', ms: Date.now() - t0, err: e.message }); }
-  kPolling = false;
+  finally { kPolling = false; }
 }
 function currentSignal() {
   const m = S.market; if (!m) return null;
@@ -187,6 +187,16 @@ if (require.main === module) {
   }).listen(PORT, '127.0.0.1', () => log('signals server on ' + PORT));
   ws(); pollCandles(); pollBook(); setInterval(pollBook, 5000);
   setInterval(() => { try { guideTick(); } catch (e) { log('guideTick ' + (e && e.stack || e)); } }, 1000); setInterval(pollCandles, 30e3);
-  (async function l() { try { await pollKalshi(); logger(); } catch (e) { log('poll loop ' + (e && e.stack || e)); } setTimeout(l, 3000); })();
+  let lastPollOk = Date.now(), pollLoopBeat = Date.now();
+(async function l() {
+  try { await pollKalshi(); if (S.kalshiAt && Date.now() - S.kalshiAt < 20000) lastPollOk = Date.now(); logger(); }
+  catch (e) { log('poll loop ' + (e && e.stack || e)); }
+  finally { pollLoopBeat = Date.now(); setTimeout(l, 3000); }
+})();
+// internal self-watchdog: if no successful Kalshi poll for 30s (or the poll loop stopped beating), exit so the supervisor restarts us
+setInterval(() => {
+  const a = (Date.now() - lastPollOk) / 1000, b = (Date.now() - pollLoopBeat) / 1000;
+  if (a > 30 || b > 60) { log(`self-watchdog: no successful Kalshi poll for ${Math.round(a)}s (loop beat ${Math.round(b)}s), exiting`); process.exit(4); }
+}, 5000);
   setInterval(() => { try { logger(); settle(); } catch (e) { log('logger ' + (e && e.stack || e)); } }, 5000);
 }

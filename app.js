@@ -195,7 +195,12 @@ async function kPoll() { // newest immutable 4s-slot files (each URL is fetched 
 }
 setInterval(kPoll, 3000);
 setInterval(() => { try { const ag = kAge(); if (ag == null || ag > 8 || (K && K.market && Date.parse(K.market.close) <= Date.now())) directPoll(); } catch (e) {} }, 2500);   // independent of kPoll so a stuck relay read can't block the direct source
-function wake() { kBusy = false; directBusy = false; directAt = 0; try { kPoll(); directPoll(); } catch (e) {} }
+function wake() {
+  kBusy = false; directBusy = false; directAt = 0;
+  try { kPoll(); directPoll(); } catch (e) {}
+  // back in the foreground with stale odds => reload (fresh connections), at most once per 60s
+  try { const ag = kAge(); if (ag != null && ag > 45) { const last = +(sessionStorage.getItem('btc15_wake_rl') || 0); if (Date.now() - last > 60000) { sessionStorage.setItem('btc15_wake_rl', Date.now()); location.reload(); } } } catch (e) {}
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 window.addEventListener('online', wake); window.addEventListener('pageshow', wake); window.addEventListener('focus', wake);
 // last resort: odds stale for 2+ minutes in a visible tab => reload once per 3 minutes (clears dead connections)
