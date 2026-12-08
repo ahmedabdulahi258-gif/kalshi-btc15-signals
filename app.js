@@ -171,7 +171,8 @@ function render() {
   // whitespace out to window close so the 15-min end is visible
   const close = K && K.market ? Math.floor(Date.parse(K.market.close) / 1000) : null, last = bars[bars.length - 1].t;
   if (close && close > last) for (let t = last + tf; t <= close + tf; t += tf) { data.push({ time: t }); if (data.length > 2000) break; }
-  candleS.setData(data); deltaS.setData(delta);
+  try { candleS.setData(data); } catch (e) { console.error('E:candles', e.message, JSON.stringify(data.slice(-3)), JSON.stringify(data.filter(d => d.time == null || (d.open != null && (d.high == null || d.low == null || d.close == null))).slice(0, 3))); }
+  try { deltaS.setData(delta); } catch (e) { console.error('E:delta', e.message, JSON.stringify(delta.filter(d => d.value == null || isNaN(d.value)).slice(0, 3))); }
   if (K && K.market && K.market.strike) {
     if (!strikeLine || strikeLine._v !== K.market.strike) { if (strikeLine) candleS.removePriceLine(strikeLine.l); strikeLine = { _v: K.market.strike, l: candleS.createPriceLine({ price: K.market.strike, color: '#f59e0b', lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: 'STRIKE' }) }; }
   } else if (strikeLine) { candleS.removePriceLine(strikeLine.l); strikeLine = null; }
