@@ -223,7 +223,7 @@ function legendFor(p) {
   const f = hasFlow(c) ? ` · buy ${c.buy.toFixed(2)} / sell ${c.sell.toFixed(2)} BTC · Δ ${(c.buy - c.sell >= 0 ? '+' : '')}${(c.buy - c.sell).toFixed(2)}` : '';
   $('legend').textContent = `${hhmmss(c.t * 1000)}${live ? ' (live)' : ''}  O ${c.o.toFixed(2)}  H ${c.h.toFixed(2)}  L ${c.l.toFixed(2)}  C ${c.c.toFixed(2)}${f}`;
 }
-$('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; tf = +b.dataset.tf; [...$('tfs').children].forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; dirty = true; render(); });
+$('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.id === 'znBtn') return; tf = +b.dataset.tf; [...$('tfs').children].filter(x => x.id !== 'znBtn').forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; dirty = true; render(); });
 
 // ---------------- pressure bars ----------------
 function pressure(ms) { const cut = Date.now() - ms; let b = 0, s = 0; for (const f of flow) if (f[0] >= cut) { b += f[1]; s += f[2]; } return b + s > 0 ? { buy: b / (b + s), vol: b + s } : null; }
@@ -470,7 +470,7 @@ function zonePanel() {
   $('zpTf').textContent = tf === 5 ? '5s' : tf === 60 ? '1m' : '3m';
   $('zDem').innerHTML = zoneText(nextDem, 'demand'); $('zSup').innerHTML = zoneText(nextSup, 'supply');
 }
-$('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('on', zonesOn); e.currentTarget.textContent = zonesOn ? 'Zones: ON' : 'Zones: OFF'; drawZones(); });
+$('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('zon', zonesOn); e.currentTarget.textContent = zonesOn ? 'Zones: ON' : 'Zones: OFF'; drawZones(); });
 setInterval(() => { try { computeZones(); } catch (e) { console.error('E:zones', e.message); } }, 2000);
 setInterval(() => { if (zonesOn) drawZones(); }, 500);
 })();
