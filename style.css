@@ -85,3 +85,8 @@ td small{display:block;color:var(--mut);font-size:11px}
 
 .sig.nearly{border-color:#d4a017!important;box-shadow:0 0 0 2px rgba(212,160,23,.35) inset}
 .sig.nearly .main{color:#f5c542}
+
+.sig-targets{margin-top:6px;font-size:13px;font-weight:700;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.sig-targets:empty{display:none}
+.sig-targets .tu{color:#22c55e}.sig-targets .td{color:#ef4444}.sig-targets .dim{opacity:.45}
+#tgBtn.tgo{background:#1e3a5f;color:#bfdbfe;border-color:#3b82f6}

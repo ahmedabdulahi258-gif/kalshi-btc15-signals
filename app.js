@@ -300,7 +300,7 @@ function legendFor(p) {
   const f = hasFlow(c) ? ` · buy ${c.buy.toFixed(2)} / sell ${c.sell.toFixed(2)} BTC · Δ ${(c.buy - c.sell >= 0 ? '+' : '')}${(c.buy - c.sell).toFixed(2)}` : '';
   $('legend').textContent = `${hhmmss(c.t * 1000)}${live ? ' (live)' : ''}  O ${c.o.toFixed(2)}  H ${c.h.toFixed(2)}  L ${c.l.toFixed(2)}  C ${c.c.toFixed(2)}${f}`;
 }
-$('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.id === 'znBtn') return; tf = +b.dataset.tf; [...$('tfs').children].filter(x => x.id !== 'znBtn').forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; dirty = true; render(); });
+$('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.id === 'znBtn' || b.id === 'tgBtn') return; tf = +b.dataset.tf; [...$('tfs').children].filter(x => x.id !== 'znBtn' && x.id !== 'tgBtn').forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; dirty = true; render(); });
 
 // ---------------- pressure bars ----------------
 function pressure(ms) { const cut = Date.now() - ms; let b = 0, s = 0; for (const f of flow) if (f[0] >= cut) { b += f[1]; s += f[2]; } return b + s > 0 ? { buy: b / (b + s), vol: b + s } : null; }
@@ -346,6 +346,7 @@ function ui() {
     confluenceCall: cf && cf.call, confluenceReason: cf ? (cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '') : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak, lockChk: clientLock(m, sg) });
   if (sim) gv = simView(sim, gv, sg);
   renderGuidance(gv, sg, m);
+  window.__gv = gv; try { updateTargets(gv); } catch (e) { console.error('E:targets', e.message); }
   if (sim) { conf.classList.add('hide'); flip.classList.add('hide'); }
   else if (sg.pUpShown != null || sg.pUp != null) { const p = sg.pUpShown ?? sg.pUp; conf.textContent = `Model odds: Up ${(p * 100).toFixed(0)}% / Down ${((1 - p) * 100).toFixed(0)}%`; conf.classList.remove('hide'); } else conf.classList.add('hide');
   if (sg.flipWarn && sg.call !== 'COIN FLIP') flip.classList.remove('hide'); else flip.classList.add('hide');
@@ -676,4 +677,60 @@ function zonePanel() {
 $('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('zon', zonesOn); e.currentTarget.textContent = zonesOn ? 'Zones: ON' : 'Zones: OFF'; drawZones(); });
 setInterval(() => { try { computeZones(); } catch (e) { console.error('E:zones', e.message); } }, 2000);
 setInterval(() => { if (zonesOn) drawZones(); }, 500);
+
+
+// ---------------- projected UP / DOWN targets (chart price lines; indicator only) ----------------
+let targetsOn = true, tgLines = { up: null, dn: null }, tgState = { up: null, dn: null, at: 0, key: '' };
+function computeTargets(m, left) {
+  const c1b = bars1m();
+  if (spot == null || c1b.length < 25) return null;
+  const sig = sigmaNow() ?? (K && K.sigma); if (!sig) return null;
+  const T = Math.max(left - 1, 0) + 1 / 3;                 // same settlement-adjusted remaining time as the model
+  const mv = spot * sig * Math.sqrt(Math.max(T, 0.05));    // ~1σ expected move until settlement
+  const z = ConfInputs.zones1m(c1b, spot);
+  // zone edge facing price: supply bottom (resistance above), demand top (support below)
+  const supLvl = z.supply && z.supply.bot > spot ? z.supply.bot : null;
+  const demLvl = z.demand && z.demand.top < spot ? z.demand.top : null;
+  let up = mv, dn = mv, upSrc = 'volatility', dnSrc = 'volatility';
+  if (supLvl != null && supLvl - spot <= mv * 1.25) { up = Math.max(supLvl - spot, mv * 0.35); upSrc = 'supply zone'; }
+  if (demLvl != null && spot - demLvl <= mv * 1.25) { dn = Math.max(spot - demLvl, mv * 0.35); dnSrc = 'demand zone'; }
+  return { up: spot + up, dn: spot - dn, upSrc, dnSrc, mv };
+}
+function smoothTargets(t, key) {
+  const now = Date.now();
+  if (tgState.key !== key || tgState.up == null) { tgState = { up: t.up, dn: t.dn, at: now, key, upSrc: t.upSrc, dnSrc: t.dnSrc }; return tgState; }
+  if (now - tgState.at < 5000) return tgState;             // update at most every 5s
+  const a = 0.35;                                          // EMA smoothing against jitter
+  tgState.up += a * (t.up - tgState.up); tgState.dn += a * (t.dn - tgState.dn);
+  tgState.at = now; tgState.upSrc = t.upSrc; tgState.dnSrc = t.dnSrc;
+  return tgState;
+}
+function setTgLine(side, price, active, title) {
+  const cur = tgLines[side];
+  const color = side === 'up' ? (active ? 'rgba(34,197,94,.75)' : 'rgba(34,197,94,.30)') : (active ? 'rgba(239,68,68,.75)' : 'rgba(239,68,68,.30)');
+  const sig = `${Math.round(price)}|${active}|${targetsOn}`;
+  if (cur && cur.sig === sig) return;
+  if (cur) { try { candleS.removePriceLine(cur.l); } catch (e) {} tgLines[side] = null; }
+  if (!targetsOn || price == null) return;
+  const l = candleS.createPriceLine({ price, color, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title });
+  tgLines[side] = { l, sig };
+}
+function updateTargets(gv) {
+  const m = K && K.market, el = $('sigTargets');
+  if (!m || spot == null) { el.innerHTML = ''; return; }
+  const left = (Date.parse(m.close) - nowEx()) / 60e3;
+  if (left <= 0) { el.innerHTML = ''; setTgLine('up', null); setTgLine('dn', null); return; }
+  const t = computeTargets(m, left); if (!t) return;
+  const s = smoothTargets(t, m.ticker);
+  // which side is the current call?
+  let call = null;
+  if (gv && ['ENTER', 'HOLD', 'LOCKED', 'EXIT'].includes(gv.state) && gv.side) call = gv.side;
+  const upActive = call === 'UP', dnActive = call === 'DOWN';
+  try { setTgLine('up', s.up, upActive || !call, 'UP target'); setTgLine('dn', s.dn, dnActive || !call, 'DOWN target'); } catch (e) { console.error('E:targets', e.message); }
+  const du = s.up - spot, dd = spot - s.dn;
+  const f = x => '$' + Math.round(x).toLocaleString();
+  el.innerHTML = `<span class="tu ${call === 'DOWN' ? 'dim' : ''}">UP target ${f(s.up)} (+${f(du)})</span><span class="td ${call === 'UP' ? 'dim' : ''}">DOWN target ${f(s.dn)} (−${f(dd)})</span>`;
+  el.title = `UP target based on ${s.upSrc}; DOWN target based on ${s.dnSrc}. Estimate from realized volatility over the remaining round and nearest zones.`;
+}
+$('tgBtn').addEventListener('click', e => { targetsOn = !targetsOn; e.currentTarget.classList.toggle('tgo', targetsOn); e.currentTarget.textContent = targetsOn ? 'Targets: ON' : 'Targets: OFF'; tgLines = { up: null, dn: null }; try { updateTargets(window.__gv); } catch (x) {} });
 })();

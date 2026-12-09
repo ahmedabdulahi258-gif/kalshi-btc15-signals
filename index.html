@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -24,6 +24,7 @@
   <div class="sig-badges"><span id="sigConf" class="badge hide"></span><span id="sigFlip" class="badge warn hide">⚠ FLIP LIKELY</span></div>
   <div class="sig-reason" id="sigReason">Connecting to live feeds…</div>
   <div class="sig-sub" id="sigSub"></div>
+  <div class="sig-targets" id="sigTargets"></div>
   <div class="sig-logged" id="sigLogged"></div>
   <div class="conf" id="confBox"></div>
   <div class="fx" id="fxBox"></div>
@@ -52,7 +53,7 @@
 </section>
 
 <section class="card chartcard">
-  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="5">5s</button><button data-tf="60" class="on">1m</button><button data-tf="180">3m</button><button id="znBtn" class="zon">Zones: ON</button></div>
+  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="5">5s</button><button data-tf="60" class="on">1m</button><button data-tf="180">3m</button><button id="znBtn" class="zon">Zones: ON</button><button id="tgBtn" class="tgo">Targets: ON</button></div>
   <small id="legend" class="legend">&nbsp;</small></div>
   <div id="chartWrap"><div id="chart"></div><div id="vS" class="vline"><span>START</span></div><div id="vE" class="vline"><span>END</span></div><canvas id="zoneCv"></canvas></div>
   <div class="cap">Pinch / drag to zoom &amp; pan · press &amp; hold for crosshair · dashed amber = strike · blue lines = 15‑min window · bars below = buy−sell volume per candle</div>
@@ -83,5 +84,5 @@
 <script src="confluence.js?v=1"></script>
 <script src="confl_inputs.js?v=1"></script>
 <script src="model.js?v=3"></script>
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body></html>
