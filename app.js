@@ -143,7 +143,8 @@ async function jinaJson(url) {
 }
 async function directPoll() {
   if (directBusy && Date.now() - directAt < 15000) return;
-  if (Date.now() - directAt < 6500 + Math.min(directFails, 3) * 5000) return;
+  const rolling = !K || !K.market || Date.parse(K.market.close) <= nowEx() + 2000;   // round just closed / closing: look for the new round faster
+  if (Date.now() - directAt < (rolling ? 3000 : 6500) + Math.min(directFails, 3) * 5000) return;
   directBusy = true; directAt = Date.now();
   try {
     const now = nowEx();
@@ -158,7 +159,7 @@ async function directPoll() {
         if (ms.some(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time))) break;
       }
     }
-    const ok = ms.filter(x => x && x.close_time && Date.parse(x.close_time) > now - 60000 && ['active', 'open', 'closed', 'settled', 'determined'].includes(x.status || 'active'));
+    const ok = ms.filter(x => x && x.close_time && Date.parse(x.close_time) > now - 60000 && ['active', 'open', 'initialized', 'closed', 'settled', 'determined'].includes(x.status || 'active'));
     const uniq = [...new Map(ok.map(x => [x.ticker, x])).values()].sort((x, y) => Date.parse(x.close_time) - Date.parse(y.close_time));
     const live = uniq.filter(x => Date.parse(x.close_time) > now);
     const m = live.find(x => Date.parse(x.open_time) <= now) || live[0] || uniq[uniq.length - 1];

@@ -5,7 +5,10 @@ cd "$(dirname "$0")"
 NODE=/usr/local/lib/nodejs/node
 server_loop() { while true; do echo "$(date -u +%FT%TZ) supervisor: starting server" >> server/server.log; PORT=8799 $NODE server/server.js >> server/server.log 2>&1; echo "$(date -u +%FT%TZ) supervisor: server exited ($?), restarting in 2s" >> server/server.log; sleep 2; done; }
 publisher_loop() { while true; do echo "$(date -u +%FT%TZ) supervisor: starting publisher" >> server/publisher.log; $NODE server/publisher.js >> server/publisher.log 2>&1; echo "$(date -u +%FT%TZ) supervisor: publisher exited ($?), restarting in 2s" >> server/publisher.log; sleep 2; done; }
-kill_exact() { for p in $(pgrep -f "^$NODE $1\$"); do kill "$p"; done; }
+kill_exact() { for p in $(pgrep -f "^$NODE $1\$"); do
+    # never kill a process that was (re)started in the last 40s: after a box freeze the log timestamps are old but the new process is fine
+    et=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' '); if [ -n "$et" ] && [ "$et" -lt 40 ]; then continue; fi
+    kill "$p"; done; }
 watchdog() {
   while true; do
     sleep 15

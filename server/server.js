@@ -59,7 +59,8 @@ async function pollKalshi() {
     if (!ms.length) { // 3rd fallback: fetch the current round directly by its deterministic ticker (ET close time)
       used = 'ticker';
       const c0 = Math.ceil((Date.now() + 1000) / 900000) * 900000;
-      for (const c of [c0, c0 + 900000]) { try { const r = (await withDeadline(j(`${K}/markets/${etTicker(c)}`), 8000, 'kalshi ticker')).market; if (r && r.close_time && ['active', 'open'].includes(r.status)) ms.push(r); } catch (e) { err = (err ? err + ' | ' : '') + 'ticker ' + e.message; } }
+      for (const c of [c0, c0 + 900000]) { try { const r = (await withDeadline(j(`${K}/markets/${etTicker(c)}`), 8000, 'kalshi ticker')).market; if (r && r.close_time && (['active', 'open'].includes(r.status) || (r.status === 'initialized' && Date.parse(r.open_time) <= Date.now() + 1500))) ms.push(r); } catch (e) { err = (err ? err + ' | ' : '') + 'ticker ' + e.message; }
+        if (ms.some(x => Date.parse(x.open_time) <= Date.now() && Date.now() < Date.parse(x.close_time))) break; }
       now = Date.now();
     }
     const cur = ms.find(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time));
@@ -191,7 +192,10 @@ if (require.main === module) {
 (async function l() {
   try { await pollKalshi(); if (S.kalshiAt && Date.now() - S.kalshiAt < 20000) lastPollOk = Date.now(); logger(); }
   catch (e) { log('poll loop ' + (e && e.stack || e)); }
-  finally { pollLoopBeat = Date.now(); setTimeout(l, 3000); }
+  finally { pollLoopBeat = Date.now(); // poll every 1s from 20s before a round closes until the new round has a live strike (the rollover window), else every 3s
+    const mm = S.market, nowT = Date.now(), cl = mm ? Date.parse(mm.close) : 0;
+    const fast = !mm || cl - nowT < 20000 || !mm.strike || mm.yesAsk == null;
+    setTimeout(l, fast ? 1000 : 3000); }
 })();
 // internal self-watchdog: if no successful Kalshi poll for 30s (or the poll loop stopped beating), exit so the supervisor restarts us
 setInterval(() => {
