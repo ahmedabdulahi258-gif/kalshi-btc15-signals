@@ -681,6 +681,7 @@ setInterval(() => { if (zonesOn) drawZones(); }, 500);
 
 // ---------------- projected UP / DOWN targets (chart price lines; indicator only) ----------------
 let targetsOn = true, tgLines = { up: null, dn: null }, tgState = { up: null, dn: null, at: 0, key: '' };
+let tgDir = { shown: null, cand: null, candAt: 0, key: '', faint: false, lastCall: '' };
 function computeTargets(m, left) {
   const c1b = bars1m();
   if (spot == null || c1b.length < 25) return null;
@@ -707,7 +708,7 @@ function smoothTargets(t, key) {
 }
 function setTgLine(side, price, active, title) {
   const cur = tgLines[side];
-  const color = side === 'up' ? (active ? 'rgba(34,197,94,.75)' : 'rgba(34,197,94,.30)') : (active ? 'rgba(239,68,68,.75)' : 'rgba(239,68,68,.30)');
+  const color = side === "up" ? (active ? "rgba(34,197,94,.75)" : "rgba(34,197,94,.35)") : (active ? "rgba(239,68,68,.75)" : "rgba(239,68,68,.35)");
   const sig = `${Math.round(price)}|${active}|${targetsOn}`;
   if (cur && cur.sig === sig) return;
   if (cur) { try { candleS.removePriceLine(cur.l); } catch (e) {} tgLines[side] = null; }
@@ -722,15 +723,40 @@ function updateTargets(gv) {
   if (left <= 0) { el.innerHTML = ''; setTgLine('up', null); setTgLine('dn', null); return; }
   const t = computeTargets(m, left); if (!t) return;
   const s = smoothTargets(t, m.ticker);
-  // which side is the current call?
+    // ---- predicted direction: clear call first, else combined lean (model + chart + pressure), with hysteresis ----
+  const now = Date.now();
   let call = null;
-  if (gv && ['ENTER', 'HOLD', 'LOCKED', 'EXIT'].includes(gv.state) && gv.side) call = gv.side;
-  const upActive = call === 'UP', dnActive = call === 'DOWN';
-  try { setTgLine('up', s.up, upActive || !call, 'UP target'); setTgLine('dn', s.dn, dnActive || !call, 'DOWN target'); } catch (e) { console.error('E:targets', e.message); }
-  const du = s.up - spot, dd = spot - s.dn;
+  if (gv && ['ENTER', 'HOLD', 'LOCKED'].includes(gv.state) && gv.side) call = gv.side;
+  else if (gv && gv.nearly && gv.lockChk && gv.lockChk.leader) call = gv.lockChk.leader;
+  const pM = lastSig ? (lastSig.pUpShown ?? lastSig.pUp) : null;
+  const modelV = pM == null || Math.abs(pM - 0.5) < 0.005 ? 0 : (pM > 0.5 ? 1 : -1);
+  const okN = (g, sd) => lastCf && lastCf.factors && lastCf.factors[g] ? lastCf.factors[g][sd].filter(x => x.ok).length : 0;
+  const sgn = (u, d) => u > d ? 1 : d > u ? -1 : 0;
+  const chartV = sgn(okN('chart', 'up'), okN('chart', 'down'));
+  const pressV = sgn(okN('pressure', 'up'), okN('pressure', 'down'));
+  const sum = modelV + chartV + pressV;
+  let raw, weak = false;
+  if (call) raw = call;
+  else if (sum > 0) raw = 'UP';
+  else if (sum < 0) raw = 'DOWN';
+  else { raw = modelV < 0 ? 'DOWN' : 'UP'; weak = true; }   // 50/50: follow the model's lean, shown faint
+  const D = tgDir, callKey = call || '';
+  if (D.shown == null || D.key !== m.ticker) { Object.assign(D, { shown: raw, cand: null, candAt: 0, key: m.ticker, faint: weak && !call }); }
+  else if (raw === D.shown) { D.cand = null; D.faint = weak && !call; }
+  else if (call && call !== D.lastCall) { D.shown = raw; D.cand = null; D.faint = false; }          // clear call change: switch now
+  else {
+    if (D.cand !== raw) { D.cand = raw; D.candAt = now; }
+    if (now - D.candAt >= 10000) { D.shown = raw; D.cand = null; D.faint = weak && !call; }       // opposite lean must hold ~10s
+  }
+  D.lastCall = callKey;
+  const side = D.shown === 'UP' ? 'up' : 'dn', other = side === 'up' ? 'dn' : 'up';
+  const price = side === 'up' ? s.up : s.dn, src = side === 'up' ? s.upSrc : s.dnSrc;
+  try { setTgLine(other, null); setTgLine(side, price, !D.faint, `${D.shown} target`); } catch (e) { console.error('E:targets', e.message); }
+  const d = side === 'up' ? price - spot : spot - price;
   const f = x => '$' + Math.round(x).toLocaleString();
-  el.innerHTML = `<span class="tu ${call === 'DOWN' ? 'dim' : ''}">UP target ${f(s.up)} (+${f(du)})</span><span class="td ${call === 'UP' ? 'dim' : ''}">DOWN target ${f(s.dn)} (−${f(dd)})</span>`;
-  el.title = `UP target based on ${s.upSrc}; DOWN target based on ${s.dnSrc}. Estimate from realized volatility over the remaining round and nearest zones.`;
+  const label = D.faint ? 'Lean (weak)' : 'Predicted';
+  el.innerHTML = `<span class="${side === 'up' ? 'tu' : 'td'} ${D.faint ? 'dim' : ''}">${label}: ${D.shown} → target ${f(price)} (${side === 'up' ? '+' : '−'}${f(Math.abs(d))})</span>`;
+  el.title = `Direction from ${call ? 'the current ' + (gv.nearly && !['ENTER', 'HOLD', 'LOCKED'].includes(gv.state) ? 'NEARLY LOCKED' : gv.state) + ' call' : `combined lean (model ${modelV > 0 ? 'UP' : modelV < 0 ? 'DOWN' : '–'}, chart ${chartV > 0 ? 'UP' : chartV < 0 ? 'DOWN' : '–'}, pressure ${pressV > 0 ? 'UP' : pressV < 0 ? 'DOWN' : '–'})`}. Target based on ${src}. Estimate only.`;
 }
 $('tgBtn').addEventListener('click', e => { targetsOn = !targetsOn; e.currentTarget.classList.toggle('tgo', targetsOn); e.currentTarget.textContent = targetsOn ? 'Targets: ON' : 'Targets: OFF'; tgLines = { up: null, dn: null }; try { updateTargets(window.__gv); } catch (x) {} });
 })();
