@@ -346,7 +346,7 @@ function ui() {
     confluenceCall: cf && cf.call, confluenceReason: cf ? (cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '') : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak, lockChk: clientLock(m, sg) });
   if (sim) gv = simView(sim, gv, sg);
   renderGuidance(gv, sg, m);
-  window.__gv = gv; try { updateTargets(gv); } catch (e) { console.error('E:targets', e.message); }
+  window.__gv = gv; try { updateTargets(gv); } catch (e) { console.error('E:targets', e.message); } try { cpTick(); cpMarkers(); cpSegments(); } catch (e) { console.error('E:cp', e.message); }
   if (sim) { conf.classList.add('hide'); flip.classList.add('hide'); }
   else if (sg.pUpShown != null || sg.pUp != null) { const p = sg.pUpShown ?? sg.pUp; conf.textContent = `Model odds: Up ${(p * 100).toFixed(0)}% / Down ${((1 - p) * 100).toFixed(0)}%`; conf.classList.remove('hide'); } else conf.classList.add('hide');
   if (sg.flipWarn && sg.call !== 'COIN FLIP') flip.classList.remove('hide'); else flip.classList.add('hide');
@@ -401,7 +401,7 @@ function alertUser(kind) {
   try {
     const ac = alertUser.ac || (alertUser.ac = new (window.AudioContext || window.webkitAudioContext)());
     const o = ac.createOscillator(), g = ac.createGain(); o.connect(g); g.connect(ac.destination);
-    o.frequency.value = kind === 'EXIT' ? 420 : kind === 'LOCKED' ? 880 : 660; g.gain.value = 0.08;
+    o.frequency.value = kind === 'EXIT' ? 420 : kind === 'LOCKED' ? 880 : kind === 'CP' ? 990 : 660; g.gain.value = 0.08;
     o.start(); o.stop(ac.currentTime + 0.18);
   } catch (e) {}
 }
@@ -501,6 +501,7 @@ function drawSpark() {
   x.strokeStyle = 'rgba(56,189,248,.5)'; x.setLineDash([2, 3]); const nx = X(nowEx()); x.beginPath(); x.moveTo(nx, 10); x.lineTo(nx, h - 1); x.stroke(); x.setLineDash([]);
 }
 function history() {
+  try { cpHistory(); } catch (e) { console.error('E:cphist', e.message); }
   if (!K || !K.history) return;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
   $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div>${st.nearly ? `<div><b>${st.nearly.n ? Math.round(st.nearly.ok / st.nearly.n * 100) + '%' : '—'}</b><small>NEARLY LOCKED leader held · ${st.nearly.ok}/${st.nearly.n}</small></div>` : ''}<div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
@@ -759,4 +760,157 @@ function updateTargets(gv) {
   el.title = `Direction from ${call ? 'the current ' + (gv.nearly && !['ENTER', 'HOLD', 'LOCKED'].includes(gv.state) ? 'NEARLY LOCKED' : gv.state) + ' call' : `combined lean (model ${modelV > 0 ? 'UP' : modelV < 0 ? 'DOWN' : '–'}, chart ${chartV > 0 ? 'UP' : chartV < 0 ? 'DOWN' : '–'}, pressure ${pressV > 0 ? 'UP' : pressV < 0 ? 'DOWN' : '–'})`}. Target based on ${src}. Estimate only.`;
 }
 $('tgBtn').addEventListener('click', e => { targetsOn = !targetsOn; e.currentTarget.classList.toggle('tgo', targetsOn); e.currentTarget.textContent = targetsOn ? 'Targets: ON' : 'Targets: OFF'; for (const k of ['up', 'dn']) { if (tgLines[k]) { try { candleS.removePriceLine(tgLines[k].l); } catch (x) {} } } tgLines = { up: null, dn: null }; try { updateTargets(window.__gv); } catch (x) {} });
+
+// ---------------- checkpoint calls: START (~45s in), 7m left, 2m left. Forced UP/DOWN, frozen once made. Indicator only ----------------
+const CP_LS = 'btc15_cp_v1';
+const CP_DEFS = [
+  { k: 'start', name: 'Start', from: 30, to: 240, desc: '30s–4:00 into the round' },   // seconds since round open
+  { k: 'm7', name: '7m', from: 480, to: 720, desc: '7:00–3:00 left' },               // from = 15:00-7:00
+  { k: 'm2', name: '2m', from: 780, to: 895, desc: '2:00–0:05 left' },
+];
+let CP = {}; try { CP = JSON.parse(localStorage.getItem(CP_LS) || '{}') || {}; } catch (e) { CP = {}; }
+const cpSave = () => { try { const ks = Object.keys(CP).sort((a, b) => (CP[b].close || 0) - (CP[a].close || 0)); for (const k of ks.slice(400)) delete CP[k]; localStorage.setItem(CP_LS, JSON.stringify(CP)); } catch (e) {} };
+function cpLean() {
+  const cf = lastCf, p = lastSig ? (lastSig.pUpShown ?? lastSig.pUp) : null;
+  const okN = (g, sd) => cf && cf.factors && cf.factors[g] ? cf.factors[g][sd].filter(x => x.ok).length : 0;
+  const sgn = (u, d) => u > d ? 1 : d > u ? -1 : 0;
+  const v = { model: p == null || Math.abs(p - 0.5) < 0.005 ? 0 : (p > 0.5 ? 1 : -1), chart: sgn(okN('chart', 'up'), okN('chart', 'down')),
+    pressure: sgn(okN('pressure', 'up'), okN('pressure', 'down')), zones: sgn(okN('zones', 'up'), okN('zones', 'down')) };
+  const sum = v.model + v.chart + v.pressure + v.zones;
+  let side;
+  if (sum > 0) side = 'UP'; else if (sum < 0) side = 'DOWN';
+  else side = p != null && p < 0.5 ? 'DOWN' : 'UP';
+  const votes = Object.values(v).filter(x => x !== 0), agree = votes.filter(x => (x > 0 ? 'UP' : 'DOWN') === side).length;
+  let conf = p == null ? 0.5 : (side === 'UP' ? p : 1 - p);
+  if (votes.length && agree < votes.length / 2 + 0.01 && agree * 2 < votes.length) conf = 0.5 + (conf - 0.5) * 0.5;   // lean disagrees with most votes: shrink
+  if (p != null && ((p > 0.5 ? 'UP' : 'DOWN') !== side) && Math.abs(p - 0.5) >= 0.005) conf = Math.min(conf, 0.55);
+  conf = Math.max(0.5, Math.min(0.97, conf));
+  const label = conf >= 0.75 ? 'HIGH' : conf >= 0.60 ? 'MEDIUM' : 'LOW';
+  const why = Object.entries(v).map(([k, x]) => `${k} ${x > 0 ? 'UP' : x < 0 ? 'DOWN' : '–'}`).join(', ');
+  return { side, conf, label, why };
+}
+function cpTick() {
+  const m = K && K.market, el = $('cpRow'); if (!el) return;
+  if (!m) { el.innerHTML = ''; return; }
+  const open = Date.parse(m.open), close = Date.parse(m.close), now = nowEx(), el_s = (now - open) / 1000;
+  let r = CP[m.ticker];
+  if (!r) r = CP[m.ticker] = { close, open, strike: m.strike };
+  let changed = false, made = null;
+  if (m.strike && spot != null && el_s >= 0 && now < close) {
+    for (const d of CP_DEFS) {
+      if (r[d.k]) continue;
+      if (el_s >= d.from && el_s < d.to) {
+        if (d.k === 'start' && bars1m().length < 25) continue;       // need a few candles of data
+        const L = cpLean();
+        r[d.k] = { side: L.side, conf: +L.conf.toFixed(3), label: L.label, t: now, late: el_s - d.from > 45, why: L.why, spot };
+        try { const left = (close - now) / 60e3, tg = computeTargets(m, left);
+          if (tg) { const tp = L.side === 'UP' ? tg.up : tg.dn; r[d.k].target = tp; r[d.k].tSrc = L.side === 'UP' ? tg.upSrc : tg.dnSrc;
+            r[d.k].sig = sigmaNow() ?? K.sigma; r[d.k].reach0 = cpReach(spot, tp, r[d.k].sig, left); } } catch (e) { console.error('E:cptarget', e.message); }
+        changed = true; made = d.k;
+      }
+    }
+  }
+  // settle results from the tracker's history
+  for (const e of (K.history || [])) if (e.result && CP[e.ticker] && CP[e.ticker].result !== e.result) { CP[e.ticker].result = e.result; changed = true; }
+  // live-track target touches (spot + 1m highs/lows since the checkpoint was made)
+  for (const rr of Object.values(CP)) for (const d of CP_DEFS) { const c = rr[d.k]; if (!c || c.target == null || c.reached != null) continue;
+    if (cpTouched(c, rr.close)) { c.reached = true; c.reachedAt = now; changed = true; }
+    else if (now >= rr.close) { c.reached = false; changed = true; } }
+  if (changed) { cpSave(); if (made) { try { alertUser('CP'); } catch (e) {} } cpMarkerSig = ''; try { history(); } catch (e) {} }
+  // panel row
+  const f$ = x => '$' + Math.round(x).toLocaleString();
+  const cell = d => { const c = r[d.k];
+    if (c) { let tg = '';
+      if (c.target != null) { const live = now < close && c.reached == null ? cpReach(spot ?? c.spot, c.target, sigmaNow() ?? c.sig, (close - now) / 60e3) : null;
+        const st = c.reached === true ? '<span class="ok">reached ✓</span>' : (c.reached === false || now >= close) ? '<span class="na">missed</span>' : (live != null ? Math.round(live * 100) + '% to reach' : '');
+        tg = `<span class="tg">${c.side} → ${f$(c.target)}${st ? ' · ' + st : ''}</span>`; }
+      return `<span class="cp"><span class="l1">${d.name}: <b class="${c.side === 'UP' ? 'up' : 'dn'}">${c.side}</b> ${Math.round(c.conf * 100)}% <small>${c.label}</small></span>${tg ? `<span class="l2">${tg}</span>` : ''}</span>`; }
+    const missed = el_s >= d.to || now >= close; return `<span class="cp"><span class="l1">${d.name}: <span class="na">${missed ? 'missed' : '—'}</span></span></span>`; };
+  let nx = '';
+  if (now < close) {
+    const nd = CP_DEFS.find(d => !r[d.k] && el_s < d.to);
+    if (nd) { const left = nd.from - el_s; nx = left > 0 ? `next: ${nd.name} call in ${mmss(left)}` : `${nd.name} call due now`; }
+  }
+  el.innerHTML = CP_DEFS.map(cell).join('') + (nx ? `<span class="nx">${nx}</span>` : '');
+  el.title = 'Checkpoint calls: forced UP/DOWN picks from the combined lean (model, chart, pressure, zones). Start ≈ 45s into the round, then at 7:00 and 2:00 left. Frozen once made. Indicator only.';
+}
+const mmss = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+
+// short skinny dashed segments: from each checkpoint marker time to the round end, at that checkpoint's frozen target
+let cpSegs = {};
+function cpSegments() {
+  const m = K && K.market; if (!chart || !m) return;
+  const r = CP[m.ticker], close = Math.floor(Date.parse(m.close) / 1000);
+  const want = {};
+  if (r) for (const d of CP_DEFS) { const c = r[d.k]; if (!c || c.target == null) continue;
+    let t0 = Math.floor(c.t / 1000 / tf) * tf;
+    // align to a time that exists on the chart (bars or whitespace out to the close)
+    const first = lastBars.length ? lastBars[0].t : t0; if (t0 < first) continue;
+    if (t0 >= close) t0 = close - tf;
+    want[d.k] = { t0, t1: close, price: c.target, side: c.side, reached: c.reached === true };
+  }
+  for (const k of Object.keys(cpSegs)) if (!want[k]) { try { chart.removeSeries(cpSegs[k].s); } catch (e) {} delete cpSegs[k]; }
+  for (const [k, w] of Object.entries(want)) {
+    const sig = `${w.t0}|${w.t1}|${Math.round(w.price * 100)}|${w.reached}|${tf}`;
+    let o = cpSegs[k];
+    if (o && o.sig === sig) continue;
+    if (!o) { o = cpSegs[k] = { s: chart.addLineSeries({ lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null }) }; }
+    const col = w.side === 'UP' ? (w.reached ? 'rgba(34,197,94,.95)' : 'rgba(34,197,94,.45)') : (w.reached ? 'rgba(239,68,68,.95)' : 'rgba(239,68,68,.45)');
+    o.s.applyOptions({ color: col, lineStyle: w.reached ? 0 : 2 });
+    try { o.s.setData([{ time: w.t0, value: w.price }, { time: w.t1, value: w.price }]); o.err = null; } catch (e) { o.err = e.message; console.error('E:cpseg', e.message); }
+    o.sig = sig;
+  }
+}
+
+// reach chance: barrier-touch approximation P(touch) ≈ 2·(1 − Φ(|ln(target/price)| / (σ·√T))), capped 99%
+function cpReach(px, target, sig, leftMin) {
+  if (px == null || target == null || !sig) return null;
+  const T = Math.max(leftMin, 0); if (T <= 0.02) return (target >= px ? px >= target : px <= target) ? 0.99 : 0.01;
+  const dd = Math.abs(Math.log(target / px)) / (sig * Math.sqrt(T));
+  return Math.max(0.01, Math.min(0.99, 2 * (1 - Model.Phi(dd))));
+}
+function cpTouched(c, close) {
+  const up = c.side === 'UP', from = c.t, end = Math.min(Date.now(), close);
+  if (spot != null && Date.now() < close && Date.now() >= from && (up ? spot >= c.target : spot <= c.target)) return true;
+  for (const b of c1.values()) { const bEnd = (b.t + 60) * 1000; if (b.t * 1000 < from || b.t * 1000 >= end) continue;   // only full 1m candles that start after the checkpoint
+    if (up ? b.h >= c.target : b.l <= c.target) return true; }
+  return false;
+}
+// chart markers: arrow + plain UP/DOWN at the time each checkpoint call was made
+let cpMarkerSig = '';
+function cpMarkers() {
+  if (!candleS || !lastBars.length) return;
+  const out = [];
+  for (const r of Object.values(CP)) for (const d of CP_DEFS) { const c = r[d.k]; if (!c) continue;
+    let ts = Math.floor(c.t / 1000 / tf) * tf, best = null;
+    for (const b of lastBars) { if (b.t <= ts) best = b.t; else break; }
+    if (best == null) continue; ts = best;
+    out.push({ time: ts, position: c.side === 'UP' ? 'belowBar' : 'aboveBar', shape: c.side === 'UP' ? 'arrowUp' : 'arrowDown',
+      color: c.side === 'UP' ? 'rgba(34,197,94,.8)' : 'rgba(239,68,68,.8)', text: c.side, size: 0.7 });
+  }
+  out.sort((a, b) => a.time - b.time);
+  const sig = tf + '|' + out.map(x => x.time + x.text).join(',');
+  if (sig === cpMarkerSig) return; cpMarkerSig = sig;
+  try { candleS.setMarkers(out); } catch (e) { console.error('E:cpmarkers', e.message); }
+}
+function cpHistory() {
+  const el = $('cpAcc'); if (!el) return;
+  for (const e of (K && K.history || [])) if (e.result && CP[e.ticker] && CP[e.ticker].result !== e.result) { CP[e.ticker].result = e.result; cpSave(); }
+  const parts = [];
+  for (const d of CP_DEFS) {
+    const all = Object.values(CP).filter(r => r[d.k] && r.result);
+    const ok = all.filter(r => r[d.k].side === r.result).length;
+    const bk = ['HIGH', 'MEDIUM', 'LOW'].map(l => { const a = all.filter(r => r[d.k].label === l); return a.length ? `${l[0] === 'M' ? 'MED' : l[0]} ${a.filter(r => r[d.k].side === r.result).length}/${a.length}` : null; }).filter(Boolean).join(' · ');
+    const tg = Object.values(CP).filter(r => r[d.k] && r[d.k].target != null && r[d.k].reached != null), tr = tg.filter(r => r[d.k].reached).length;
+    parts.push(`<div><b>${d.name}: ${all.length ? Math.round(ok / all.length * 100) + '%' : '—'}</b> ${ok}/${all.length}${bk ? '<br><small>' + bk + '</small>' : ''}<br><small>target reached ${tg.length ? tr + '/' + tg.length + ' (' + Math.round(tr / tg.length * 100) + '%)' : '—'}</small></div>`);
+  }
+  el.innerHTML = '<div style="width:100%;border:0;background:none;padding:0;color:var(--mut)">Checkpoint accuracy (this device)</div>' + parts.join('');
+  // per-row line in the history table
+  const tb = document.querySelectorAll('#hist tbody tr');
+  const hs = (K && K.history) || [];
+  tb.forEach((tr, i) => { const e = hs[i]; if (!e) return; const r = CP[e.ticker]; const td = tr.children[1]; if (!td || !r || td.querySelector('.cpk')) return;
+    const s = CP_DEFS.map(d => { const c = r[d.k]; if (!c) return `${d.name} —`; const res = r.result ? (c.side === r.result ? ' ✓' : ' ✗') : ''; const tgs = c.target != null ? ` → $${Math.round(c.target).toLocaleString()}${c.reached === true ? ' reached ✓' : c.reached === false ? ' missed' : ''}` : ''; return `${d.name} ${c.side} ${Math.round(c.conf * 100)}%${res}${tgs}`; }).join(' · ');
+    td.insertAdjacentHTML('beforeend', `<small class="cpk">Checkpoints: ${s}</small>`); });
+}
 })();

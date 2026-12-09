@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=8">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -25,6 +25,7 @@
   <div class="sig-reason" id="sigReason">Connecting to live feeds…</div>
   <div class="sig-sub" id="sigSub"></div>
   <div class="sig-targets" id="sigTargets"></div>
+  <div class="cp-row" id="cpRow"></div>
   <div class="sig-logged" id="sigLogged"></div>
   <div class="conf" id="confBox"></div>
   <div class="fx" id="fxBox"></div>
@@ -68,6 +69,7 @@
 <section class="card">
   <div class="row-h"><b>Signal history</b><small id="accSmall"></small></div>
   <div class="acc" id="acc"></div>
+  <div class="cp-acc" id="cpAcc"></div>
   <div class="tablewrap"><table id="hist"><thead><tr><th>Round (local)</th><th>Call</th><th>Result</th><th></th></tr></thead><tbody></tbody></table></div>
   <div class="cap">Only ENTER UP / ENTER DOWN calls count toward accuracy. Coin‑flip and no‑edge rounds are logged as skips and tracked separately. History starts when the tracker started and is recorded by a small always‑on helper on a home server.</div>
 </section>
@@ -84,5 +86,5 @@
 <script src="confluence.js?v=1"></script>
 <script src="confl_inputs.js?v=1"></script>
 <script src="model.js?v=3"></script>
-<script src="app.js?v=27"></script>
+<script src="app.js?v=29"></script>
 </body></html>
