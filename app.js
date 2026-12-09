@@ -758,5 +758,5 @@ function updateTargets(gv) {
   el.innerHTML = `<span class="${side === 'up' ? 'tu' : 'td'} ${D.faint ? 'dim' : ''}">${label}: ${D.shown} → target ${f(price)} (${side === 'up' ? '+' : '−'}${f(Math.abs(d))})</span>`;
   el.title = `Direction from ${call ? 'the current ' + (gv.nearly && !['ENTER', 'HOLD', 'LOCKED'].includes(gv.state) ? 'NEARLY LOCKED' : gv.state) + ' call' : `combined lean (model ${modelV > 0 ? 'UP' : modelV < 0 ? 'DOWN' : '–'}, chart ${chartV > 0 ? 'UP' : chartV < 0 ? 'DOWN' : '–'}, pressure ${pressV > 0 ? 'UP' : pressV < 0 ? 'DOWN' : '–'})`}. Target based on ${src}. Estimate only.`;
 }
-$('tgBtn').addEventListener('click', e => { targetsOn = !targetsOn; e.currentTarget.classList.toggle('tgo', targetsOn); e.currentTarget.textContent = targetsOn ? 'Targets: ON' : 'Targets: OFF'; tgLines = { up: null, dn: null }; try { updateTargets(window.__gv); } catch (x) {} });
+$('tgBtn').addEventListener('click', e => { targetsOn = !targetsOn; e.currentTarget.classList.toggle('tgo', targetsOn); e.currentTarget.textContent = targetsOn ? 'Targets: ON' : 'Targets: OFF'; for (const k of ['up', 'dn']) { if (tgLines[k]) { try { candleS.removePriceLine(tgLines[k].l); } catch (x) {} } } tgLines = { up: null, dn: null }; try { updateTargets(window.__gv); } catch (x) {} });
 })();
