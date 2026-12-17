@@ -105,7 +105,7 @@ function serverConfluence(m, sg) {
 function serverLock(m, sg) {
   const c1 = S.c1; if (c1.length < 25 || !m.strike || !S.spot || sg.pUpRaw == null) return null;
   const z = CI.zones1m(c1, S.spot);
-  return Confluence.lockCheck({ c1, strike: m.strike, spot: S.spot, p: pressObj(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z });
+  return Confluence.lockCheck({ c1, strike: m.strike, spot: S.spot, p: pressObj(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z, flipChance: sg.flipChance, flipWarn: sg.flipWarn && sg.call !== "COIN FLIP" ? sg.flipWarn : null });
 }
 function guideTick() {
   const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
@@ -119,8 +119,7 @@ function guideTick() {
     confluenceCall: cf.call, confluenceReason: cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak, lockChk: serverLock(m, sg) });
   S.cf = cf;
   let e = H.entries.find(x => x.ticker === m.ticker);
-  if (!e) {
-    if (!GG.log.length) return;
+  if (!e) {   // every round gets a history entry so each round has a lock status (locked / no lock)
     e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null };
     H.entries.unshift(e);
   }
@@ -133,6 +132,7 @@ function guideTick() {
     for (const x of fresh) e.guide.push({ t: new Date(x.t).toISOString(), state: x.state, reason: x.reason });
     if (GG.locked) { e.locked = GG.locked; e.lockedAt = e.lockedAt || new Date().toISOString(); }
     if (GG.locked && e.lockConf == null && GG.lockConf != null) e.lockConf = +GG.lockConf.toFixed(3);
+    if (GG.locked && !e.lockRule) e.lockRule = 'lock-v2-95';
     if (fresh.some(x => x.state === 'LOCK LOST')) e.lockLost = true;
     if (GG.entered && !e.entered) { e.entered = GG.entered; e.entryPrice = GG.entryPrice; e.rule = 'confluence-v1';
       if (S.cf) { const c = GG.entered === 'UP' ? S.cf.confUp : S.cf.confDn; e.entryConf = c != null ? +c.toFixed(3) : null; e.entryConfLabel = GG.entered === 'UP' ? S.cf.labelUp : S.cf.labelDn; } }
@@ -162,7 +162,7 @@ async function settle() {
     try { const r = (await j(`${K}/markets/${e.ticker}`)).market; if (r.result === 'yes' || r.result === 'no') {
       e.result = r.result === 'yes' ? 'UP' : 'DOWN'; e.settleValue = r.expiration_value || null;
       e.correct = (e.call !== 'UP' && e.call !== 'DOWN') ? null : e.call === e.result;
-      if (e.locked) e.lockCorrect = e.locked === e.result; saveH(); log('SETTLED ' + e.ticker + ' ' + e.result + ' call=' + e.call); } } catch (err) { log('settle ' + err.message); }
+      if (e.locked) e.lockCorrect = e.locked === e.result; else e.noLock = true; saveH(); log('SETTLED ' + e.ticker + ' ' + e.result + ' call=' + e.call); } } catch (err) { log('settle ' + err.message); }
   }
 }
 function stats() {

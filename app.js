@@ -346,7 +346,11 @@ function ui() {
   let gv = Guide.step(GG, { ticker: m.ticker, now: nowEx(), sg, left, liveBuy, yesBid: m.yesBid, yesAsk: m.yesAsk, noBid: m.noBid, noAsk: m.noAsk, fresh: true,
     confluenceCall: cf && cf.call, confluenceReason: cf ? (cf.call === 'UP' ? cf.reasonUp : cf.call === 'DOWN' ? cf.reasonDn : '') : '', pressureFlip: ex.pressureFlip, chartBreak: ex.chartBreak, lockChk: clientLock(m, sg) });
   if (sim) gv = simView(sim, gv, sg);
+  // suppression: a flip-likely warning / elevated flip chance means it is not shown as locked
+  const flipLikelyUi = !!((sg.flipWarn && sg.call !== 'COIN FLIP') || (sg.flipChance != null && sg.flipChance > 0.05));
+  if (gv.state === 'LOCKED' && flipLikelyUi) gv = { ...gv, state: gv.G.entered && !gv.G.exited ? 'HOLD' : gv.G.entered ? 'EXIT' : 'NONE', side: gv.G.entered || null, lockSuppressed: true };
   renderGuidance(gv, sg, m);
+  try { trackLock(gv, m); } catch (e) { console.error('E:lock', e.message); }
   window.__gv = gv; try { updateTargets(gv); } catch (e) { console.error('E:targets', e.message); } try { cpTick(); cpMarkers(); cpSegments(); } catch (e) { console.error('E:cp', e.message); }
   if (sim) { conf.classList.add('hide'); flip.classList.add('hide'); }
   else if (sg.pUpShown != null || sg.pUp != null) { const p = sg.pUpShown ?? sg.pUp; conf.textContent = `Model odds: Up ${(p * 100).toFixed(0)}% / Down ${((1 - p) * 100).toFixed(0)}%`; conf.classList.remove('hide'); } else conf.classList.add('hide');
@@ -374,7 +378,7 @@ const pressObjC = () => ({ live: pressure(10e3)?.buy ?? null, m1: pressure(60e3)
 function clientLock(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null || sg.pUpRaw == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
-  return Confluence.lockCheck({ c1: c1b, strike: m.strike, spot, p: pressObjC(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z });
+  return Confluence.lockCheck({ c1: c1b, strike: m.strike, spot, p: pressObjC(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z, flipChance: sg.flipChance, flipWarn: sg.flipWarn && sg.call !== "COIN FLIP" ? sg.flipWarn : null });
 }
 function clientConfluence(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
@@ -416,8 +420,9 @@ function renderConfluence(gv) {
   const lk = gv.lockChk;
   if (lk && (gv.state === 'LOCKED' || gv.nearly)) {
     const c = gv.state === 'LOCKED' && gv.G.lockConf != null ? Math.max(gv.G.lockConf, lk.conf) : lk.conf;
-    cb.innerHTML = `Lock confidence: ${Math.round(c * 100)}% <span class="lab ${c >= 0.85 ? 'HIGH' : c >= 0.7 ? 'MEDIUM' : 'LOW'}">${c >= 0.85 ? 'HIGH' : c >= 0.7 ? 'MEDIUM' : 'LOW'}</span> <small style="font-size:12px;color:var(--mut)">${gv.state === 'LOCKED' ? 'LOCKED' : 'NEARLY LOCKED'} · ${lk.leader}</small>`;
-    fb.innerHTML = `<div class="col"><div class="hd">Lock checks</div><div class="i">${lk.mathOk ? '✅' : '❌'} Model/time math: ${(lk.pLead * 100).toFixed(1)}% for ${lk.leader}, ${lk.z.toFixed(1)}σ from strike (needs ≥94%, ≥1.6σ)</div>` + lk.ok.map(x => `<div class="i">✅ ${x}</div>`).join('') + lk.missing.map(x => `<div class="i">❌ ${x}</div>`).join('') + `</div>`;
+    const isLk = gv.state === 'LOCKED';
+    cb.innerHTML = `${isLk ? 'Lock confidence' : 'Confidence'}: ${Math.round(c * 100)}% <span class="lab ${c >= 0.85 ? 'HIGH' : c >= 0.7 ? 'MEDIUM' : 'LOW'}">${c >= 0.85 ? 'HIGH' : c >= 0.7 ? 'MEDIUM' : 'LOW'}</span> <small style="font-size:12px;color:var(--mut)">${isLk ? 'LOCKED' : 'NOT CONFIRMED'} · ${lk.leader}</small>`;
+    fb.innerHTML = `<div class="col"><div class="hd">${isLk ? 'Lock checks' : 'Checks (needs 95%+ and everything agreeing)'}</div><div class="i">${lk.mathOk ? '✅' : '❌'} Model/time math: ${(lk.pLead * 100).toFixed(1)}% for ${lk.leader}, ${lk.z.toFixed(1)}σ from strike (needs ≥95%, ≥1.6σ)</div>` + lk.ok.map(x => `<div class="i">✅ ${x}</div>`).join('') + lk.missing.map(x => `<div class="i">❌ ${x}</div>`).join('') + `</div>`;
     return;
   }
   const show = !!lastCf;
@@ -449,14 +454,14 @@ function renderGuidance(gv, sg, m) {
     title = st === 'ENTER' ? (side === 'UP' ? 'ENTER UP ▲' : 'ENTER DOWN ▼') : 'HOLD ' + L;
     const ep = gv.G.entryPrice != null ? Math.round(gv.G.entryPrice * 100) + '¢' : '—';
     subtxt = (st === 'HOLD' ? 'Entered ' + L + ' at ' + ep + ' · side still leads and edge holds' : 'Suggested entry ' + L + ' at ' + ep + ' (Kalshi ask)');
-    if (gv.tp) subtxt += ' · 💰 Take profit available: Kalshi bid for ' + L + ' is 90¢+ and not locked yet';
+    if (gv.tp) subtxt += ' · 💰 Take profit available: Kalshi bid for ' + L + ' is 90¢+';
   } else {
     cls = { UP: 'up', DOWN: 'down', 'COIN FLIP': 'flip', 'NO EDGE': 'none' }[sg.call] || 'none';
     title = sg.call === 'COIN FLIP' ? "COIN FLIP — DON'T ENTER THIS ROUND" : 'NO EDGE — SKIP THIS ROUND';
-    if (gv.lockBroken) subtxt = '⚠ Lock lost — conditions broke, no longer locked';
+    if (gv.lockBroken) subtxt = '⚠ Earlier confirmation broke — conditions no longer hold';
   }
-  if (gv.lockPending && st !== 'LOCKED') subtxt += (subtxt ? ' · ' : '') + 'Lock confirming… (needs 6s)';
-  if (gv.nearly && st !== 'LOCKED' && gv.lockChk) { cls += ' nearly'; title = 'NEARLY LOCKED · ' + gv.lockChk.leader; subtxt = 'Model/time says locked, but missing: ' + gv.lockChk.missing.join('; ') + (subtxt ? ' · ' + subtxt : ''); }
+  if (gv.lockPending && st !== 'LOCKED') subtxt += (subtxt ? ' · ' : '') + 'Confirming… (needs 6s)';
+  if (gv.nearly && st !== 'LOCKED' && gv.lockChk) { cls += ' nearly'; title = 'STRONG LEAN · ' + gv.lockChk.leader + ' — NOT CONFIRMED'; subtxt = 'Model is 95%+ for ' + gv.lockChk.leader + ', but not confirmed yet: ' + gv.lockChk.missing.join('; ') + (subtxt ? ' · ' + subtxt : ''); }
   if (gv.simulated) subtxt += ' · SIMULATED (debug)';
   sc.className = 'card sig ' + cls;
   main.textContent = title; sub.textContent = subtxt;
@@ -466,7 +471,7 @@ function renderGuidance(gv, sg, m) {
   lastAlertKey = key;
   renderConfluence(gv);
   const log = gv.G.log || [];
-  $('tlog').innerHTML = log.length ? '<b>This round:</b>' + log.map(x => `<div>${hhmmss(x.t)} · <b>${x.state}</b> — ${x.reason.replace(/^(ENTER|EXIT|LOCKED)[^:]*: /, '')}</div>`).join('') : '';
+  $('tlog').innerHTML = log.length ? '<b>This round:</b>' + log.filter(x => x.state !== 'LOCK LOST' || true).map(x => { const stt = x.state === 'LOCK LOST' ? 'CONFIRMATION LOST' : x.state; const rs = x.state === 'LOCK LOST' ? x.reason.replace(/^Lock lost:/, 'Earlier confirmation broke:') : x.reason.replace(/^(ENTER|EXIT|LOCKED)[^:]*: /, ''); return `<div>${hhmmss(x.t)} · <b>${stt}</b> — ${rs}</div>`; }).join('') : '';
 }
 $('muteBtn').addEventListener('click', e => { muted = !muted; localStorage.setItem('muted', muted ? '1' : '0'); e.currentTarget.textContent = muted ? '🔕 Muted' : '🔔 Sound'; try { if (!muted) alertUser('ENTER'); } catch (x) {} });
 if (muted) $('muteBtn').textContent = '🔕 Muted';
@@ -505,7 +510,7 @@ function history() {
   try { cpHistory(); } catch (e) { console.error('E:cphist', e.message); }
   if (!K || !K.history) return;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
-  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div>${st.nearly ? `<div><b>${st.nearly.n ? Math.round(st.nearly.ok / st.nearly.n * 100) + '%' : '—'}</b><small>NEARLY LOCKED leader held · ${st.nearly.ok}/${st.nearly.n}</small></div>` : ''}<div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
+  $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div>${(() => { const h = K.history || []; const nl = h.filter(e => e.result && !e.locked).length; return `<div><b>${nl}</b><small>rounds settled with no lock</small></div>`; })()}<div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
   $('accSmall').textContent = st.pendingCalls ? st.pendingCalls + ' pending' : '';
   const rows = K.history.map(e => {
     const call = e.call === 'UP' ? '<span class="c-up">ENTER UP</span>' : e.call === 'DOWN' ? '<span class="c-down">ENTER DOWN</span>' : e.call === 'COIN FLIP' ? '<span class="c-flip">COIN FLIP skip</span>' : 'No edge skip';
@@ -513,7 +518,7 @@ function history() {
     const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
     const cf = e.entered ? `<small>${e.rule ? 'confluence entry' : 'guidance entry (old rule)'} ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
-    const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (lock lost earlier)' : ''}${e.lockConf != null ? ' · lock conf ' + Math.round(e.lockConf * 100) + '%' : ''}</small>` : e.nearly ? `<small>NEARLY LOCKED · ${e.nearly}${e.result ? (e.nearly === e.result ? ' ✓ held' : ' ✗ flipped') : ''}</small>` : '';
+    const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (confirmation broke earlier)' : ''}${e.lockConf != null ? ' · lock conf ' + Math.round(e.lockConf * 100) + '%' : ''}</small>` : `<small style="color:var(--mut)">${e.result ? 'No lock this round' : 'No lock yet'}</small>`;
     const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state}</small>`).join('');
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
@@ -758,7 +763,7 @@ function updateTargets(gv) {
   const f = x => '$' + Math.round(x).toLocaleString();
   const label = D.faint ? 'Lean (weak)' : 'Predicted';
   el.innerHTML = `<span class="${side === 'up' ? 'tu' : 'td'} ${D.faint ? 'dim' : ''}">${label}: ${D.shown} → target ${f(price)} (${side === 'up' ? '+' : '−'}${f(Math.abs(d))})</span>`;
-  el.title = `Direction from ${call ? 'the current ' + (gv.nearly && !['ENTER', 'HOLD', 'LOCKED'].includes(gv.state) ? 'NEARLY LOCKED' : gv.state) + ' call' : `combined lean (model ${modelV > 0 ? 'UP' : modelV < 0 ? 'DOWN' : '–'}, chart ${chartV > 0 ? 'UP' : chartV < 0 ? 'DOWN' : '–'}, pressure ${pressV > 0 ? 'UP' : pressV < 0 ? 'DOWN' : '–'})`}. Target based on ${src}. Estimate only.`;
+  el.title = `Direction from ${call ? 'the current ' + (gv.nearly && !['ENTER', 'HOLD', 'LOCKED'].includes(gv.state) ? 'STRONG LEAN' : gv.state) + ' call' : `combined lean (model ${modelV > 0 ? 'UP' : modelV < 0 ? 'DOWN' : '–'}, chart ${chartV > 0 ? 'UP' : chartV < 0 ? 'DOWN' : '–'}, pressure ${pressV > 0 ? 'UP' : pressV < 0 ? 'DOWN' : '–'})`}. Target based on ${src}. Estimate only.`;
 }
 $('tgBtn').addEventListener('click', e => { targetsOn = !targetsOn; e.currentTarget.classList.toggle('tgo', targetsOn); e.currentTarget.textContent = targetsOn ? 'Targets: ON' : 'Targets: OFF'; for (const k of ['up', 'dn']) { if (tgLines[k]) { try { candleS.removePriceLine(tgLines[k].l); } catch (x) {} } } tgLines = { up: null, dn: null }; try { updateTargets(window.__gv); } catch (x) {} });
 
@@ -832,7 +837,9 @@ function cpTick() {
     const nd = CP_DEFS.find(d => !r[d.k] && el_s < d.to);
     if (nd) { const left = nd.from - el_s; nx = left > 0 ? `next: ${nd.name} call in ${mmss(left)}` : `${nd.name} call due now`; }
   }
-  el.innerHTML = CP_DEFS.map(cell).join('') + (nx ? `<span class="nx">${nx}</span>` : '');
+  const lr = LK[m.ticker];
+  const lockTxt = lr && lr.locked ? `<span class="cp lk">🔒 LOCKED · ${lr.locked}${lr.lost ? ' (broke later)' : ''}</span>` : '';
+  el.innerHTML = CP_DEFS.map(cell).join('') + lockTxt + (nx ? `<span class="nx">${nx}</span>` : '');
   el.title = 'Checkpoint calls: forced UP/DOWN picks from the combined lean (model, chart, pressure, zones). Start ≈ 45s into the round, then at 7:00 and 2:00 left. Frozen once made. Indicator only.';
 }
 const mmss = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -890,6 +897,12 @@ function cpMarkers() {
     out.push({ time: ts, position: c.side === 'UP' ? 'belowBar' : 'aboveBar', shape: c.side === 'UP' ? 'arrowUp' : 'arrowDown',
       color: c.side === 'UP' ? 'rgba(34,197,94,.8)' : 'rgba(239,68,68,.8)', text: c.side, size: 0.7 });
   }
+  for (const r of Object.values(LK)) { if (!r.locked || !r.t) continue;
+    let ts = Math.floor(r.t / 1000 / tf) * tf, best = null;
+    for (const b of lastBars) { if (b.t <= ts) best = b.t; else break; }
+    if (best == null) continue;
+    out.push({ time: best, position: r.locked === 'UP' ? 'belowBar' : 'aboveBar', shape: 'circle', color: '#f5c542', text: '🔒 ' + r.locked, size: 0.8 });
+  }
   out.sort((a, b) => a.time - b.time);
   const sig = tf + '|' + out.map(x => x.time + x.text).join(',');
   if (sig === cpMarkerSig) return; cpMarkerSig = sig;
@@ -912,6 +925,22 @@ function cpHistory() {
   const hs = (K && K.history) || [];
   tb.forEach((tr, i) => { const e = hs[i]; if (!e) return; const r = CP[e.ticker]; const td = tr.children[1]; if (!td || !r || td.querySelector('.cpk')) return;
     const s = CP_DEFS.map(d => { const c = r[d.k]; if (!c) return `${d.name} —`; const res = r.result ? (c.side === r.result ? ' ✓' : ' ✗') : ''; const tgs = c.target != null ? ` → $${Math.round(c.target).toLocaleString()}${c.reached === true ? ' reached ✓' : c.reached === false ? ' missed' : ''}` : ''; return `${d.name} ${c.side} ${Math.round(c.conf * 100)}%${res}${tgs}`; }).join(' · ');
-    td.insertAdjacentHTML('beforeend', `<small class="cpk">Checkpoints: ${s}</small>`); });
+    td.insertAdjacentHTML('beforeend', `<small class="cpk">Checkpoints: ${s}</small>`);
+    const lr = LK[e.ticker]; if (lr && lr.locked && !td.querySelector('.lkk')) td.insertAdjacentHTML('beforeend', `<small class="cpk lkk" style="color:#f5c542">🔒 LOCKED · ${lr.locked}${e.result ? (lr.locked === e.result ? ' ✓ held' : ' ✗ flipped') : ''}</small>`); });
+}
+
+// ---------------- lock tracking per round (lock v2, 95%+) ----------------
+const LK_LS = 'btc15_locks_v2';
+let LK = {}; try { LK = JSON.parse(localStorage.getItem(LK_LS) || '{}') || {}; } catch (e) { LK = {}; }
+const lkSave = () => { try { const ks = Object.keys(LK).sort((a, b) => (LK[b].close || 0) - (LK[a].close || 0)); for (const k of ks.slice(400)) delete LK[k]; localStorage.setItem(LK_LS, JSON.stringify(LK)); } catch (e) {} };
+function trackLock(gv, m) {
+  if (!m || gv.simulated) return;
+  const r = LK[m.ticker] || (LK[m.ticker] = { close: Date.parse(m.close) });
+  let ch = false;
+  if (gv.state === 'LOCKED' && gv.side && !r.locked) { r.locked = gv.side; r.t = nowEx(); r.conf = gv.G.lockConf ?? null; ch = true; }
+  if (r.locked && gv.G && gv.G.lockBroken && !r.lost) { r.lost = true; ch = true; }
+  // merge server-recorded locks (covers reloads / other devices)
+  for (const e of (K && K.history) || []) if (e.locked && (!LK[e.ticker] || !LK[e.ticker].locked)) { LK[e.ticker] = { ...(LK[e.ticker] || {}), close: Date.parse(e.close), locked: e.locked, t: e.lockedAt ? Date.parse(e.lockedAt) : Date.parse(e.close) - 60e3, conf: e.lockConf ?? null, lost: !!e.lockLost }; ch = true; }
+  if (ch) { lkSave(); cpMarkerSig = ''; }
 }
 })();

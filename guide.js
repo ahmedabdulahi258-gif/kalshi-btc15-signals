@@ -24,15 +24,16 @@
     const lk = o.lockChk || null;
     const mathOk = lk ? lk.mathOk : (pRawLead >= TH.lockP && zAbs >= TH.lockMinZ);
     const confirmOk = lk ? lk.confirmOk : true;
-    const lockCond = mathOk && confirmOk && o.left > 0.05;
-    const nearly = !G.locked && mathOk && !confirmOk && o.left > 0.05;
+    const flipLikelyNow = lk ? !!lk.flipLikely : false;
+    const lockCond = mathOk && confirmOk && !flipLikelyNow && o.left > 0.05;
+    const nearly = !G.locked && mathOk && !confirmOk && o.left > 0.05;   // internal only: 95% math met but not confirmed; UI never says "lock" for it
     if (!G.locked) {
       if (lockCond) { if (G.lockSince == null) G.lockSince = now; if (now - G.lockSince >= TH.lockHoldMs) { G.locked = leader; G.lockedSide = leader; G.lockBroken = false; G.lockConf = lk ? lk.conf : null;
-          push(G, 'LOCKED', `LOCKED · ${SIDE(leader)}: model ${(pRawLead * 100).toFixed(1)}% for ${SIDE(leader)}, ${zAbs.toFixed(1)}σ from strike, chart/pressure confirm, held ${Math.round((now - G.lockSince) / 1000)}s`, now); } }
+          push(G, 'LOCKED', `LOCKED · ${SIDE(leader)}: model ${(pRawLead * 100).toFixed(1)}% for ${SIDE(leader)}, ${zAbs.toFixed(1)}σ from strike, low flip chance, chart/pressure/zones confirm, held ${Math.round((now - G.lockSince) / 1000)}s`, now); } }
       else G.lockSince = null;
     }
     if (G.locked) {
-      const broken = (leader !== G.lockedSide) || pRawLead < TH.unlockP || flip > TH.unlockFlip;
+      const broken = (leader !== G.lockedSide) || pRawLead < TH.unlockP || flip > TH.unlockFlip || flipLikelyNow;
       if (broken && !G.lockBroken) { G.lockBroken = true; G.locked = null; G.lockSince = null;
         push(G, 'LOCK LOST', `Lock lost: ${leader !== G.lockedSide ? 'price crossed the strike' : 'model confidence dropped to ' + (pRawLead * 100).toFixed(0) + '% / flip ' + (flip * 100).toFixed(0) + '%'}`, now); }
     }
