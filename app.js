@@ -507,7 +507,6 @@ function drawSpark() {
   x.strokeStyle = 'rgba(56,189,248,.5)'; x.setLineDash([2, 3]); const nx = X(nowEx()); x.beginPath(); x.moveTo(nx, 10); x.lineTo(nx, h - 1); x.stroke(); x.setLineDash([]);
 }
 function history() {
-  try { cpHistory(); } catch (e) { console.error('E:cphist', e.message); }
   if (!K || !K.history) return;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
   $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div>${(() => { const h = K.history || []; const nl = h.filter(e => e.result && !e.locked).length; return `<div><b>${nl}</b><small>rounds settled with no lock</small></div>`; })()}<div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
@@ -523,6 +522,7 @@ function history() {
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
   document.querySelector('#hist tbody').innerHTML = rows.join('') || '<tr><td colspan="4" style="color:var(--mut)">No rounds logged yet — the tracker logs one line per 15‑minute round.</td></tr>';
+  try { cpHistory(); } catch (e) { console.error('E:cphist', e.message); }
 }
 
 // ---------------- boot ----------------
@@ -925,7 +925,7 @@ function cpHistory() {
   // per-row line in the history table
   const tb = document.querySelectorAll('#hist tbody tr');
   const hs = (K && K.history) || [];
-  tb.forEach((tr, i) => { const e = hs[i]; if (!e) return; const r = CP[e.ticker]; const td = tr.children[1]; if (!td || !r || td.querySelector('.cpk')) return;
+  tb.forEach((tr, i) => { const e = hs[i]; if (!e) return; const r = CP[e.ticker] || {}; const td = tr.children[1]; if (!td || td.querySelector('.cpk')) return;
     const s = CP_DEFS.map(d => { const c = r[d.k]; if (!c) return `${d.name} —`; const res = r.result ? (c.side === r.result ? ' ✓' : ' ✗') : ''; const tgs = c.target != null ? ` → $${Math.round(c.target).toLocaleString()}${c.reached === true ? ' reached ✓' : c.reached === false ? ' missed' : ''}` : ''; return `${d.name} ${c.side} ${Math.round(c.conf * 100)}%${res}${tgs}`; }).join(' · ');
     td.insertAdjacentHTML('beforeend', `<small class="cpk">Checkpoints: ${s}</small>`);
     const gk = LK[e.ticker]; if (gk && gk.best != null && !td.querySelector('.grk')) td.insertAdjacentHTML('beforeend', `<small class="cpk grk">Best grade: ${gk.bestGrade ? gk.bestGrade : '—'} · ${Math.round(gk.best * 100)}%${gk.bestSide ? ' ' + gk.bestSide : ''}${e.result && gk.bestSide ? (gk.bestSide === e.result ? ' ✓' : ' ✗') : ''}</small>`);
