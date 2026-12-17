@@ -519,7 +519,7 @@ function history() {
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
     const cf = e.entered ? `<small>${e.rule ? 'confluence entry' : 'guidance entry (old rule)'} ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
     const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (confirmation broke earlier)' : ''}${e.lockConf != null ? ' · lock conf ' + Math.round(e.lockConf * 100) + '%' : ''}</small>` : `<small style="color:var(--mut)">${e.result ? 'No lock this round' : 'No lock yet'}</small>`;
-    const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state}</small>`).join('');
+    const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state === 'LOCK LOST' ? 'CONFIRMATION LOST' : x.state}</small>`).join('');
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
   });
   document.querySelector('#hist tbody').innerHTML = rows.join('') || '<tr><td colspan="4" style="color:var(--mut)">No rounds logged yet — the tracker logs one line per 15‑minute round.</td></tr>';
@@ -840,7 +840,7 @@ function cpTick() {
   const lr = LK[m.ticker];
   const lkc = window.__gv && window.__gv.lockChk;
   const gNow = lkc && lkc.score != null ? `<span class="cp gr ${lkc.grade || 'N'}">${lkc.grade ? 'Grade ' + lkc.grade : 'No grade'} · ${Math.round(lkc.score * 100)}% ${lkc.leader}</span>` : '';
-  const lockTxt = lr && lr.locked ? `<span class="cp lk">🔒 LOCKED · ${lr.locked}${lr.lost ? ' (broke later)' : ''}</span>` : '';
+  const lockTxt = lr && lr.locked ? `<span class="cp lk">🔒 LOCKED · ${lr.locked}</span>` : '';
   el.innerHTML = CP_DEFS.map(cell).join('') + gNow + lockTxt + (nx ? `<span class="nx">${nx}</span>` : '');
   el.title = 'Checkpoint calls: forced UP/DOWN picks from the combined lean (model, chart, pressure, zones). Start ≈ 45s into the round, then at 7:00 and 2:00 left. Frozen once made. Indicator only.';
 }
