@@ -171,10 +171,55 @@
     if (!mathOk) conf = Math.min(conf, 0.6);
     conf = Math.max(0.02, Math.min(0.99, conf));
     const confirmOk = missing.length === 0;
-    // grade score: leader model probability weighted by how many of the 4 checks agree (all agree => the model probability itself)
-    const score = Math.max(0, Math.min(0.99, pLead * (0.70 + 0.30 * confShare)));
+    // ---- A/B/C grade: multi-factor confluence score for the leading side (NOT anchored on model/Kalshi probability) ----
+    // weights: chart/structure 25%, pressure 25%, zones 15%, stability/flip risk 20%, model 15%
+    const cl = v => Math.max(0, Math.min(1, v));
+    const dir = leader === 'UP' ? 1 : -1;
+    // 1) chart / price structure
+    let ch = 0.5; const chParts = [];
+    {
+      let pts = 0, n = 0;
+      if (e9 && e21) { const a = e9[e9.length - 1], b = e21[e21.length - 1], ap = e9[e9.length - 4] ?? e9[0];
+        const aligned = dir * (a - b) > 0, slopeOk = dir * (a - ap) > 0;
+        pts += aligned && slopeOk ? 1 : aligned || slopeOk ? 0.5 : 0; n++; }
+      if (c1.length >= 4) { const m3 = dir * (c1[c1.length - 1].c - c1[c1.length - 4].c); pts += m3 > 0 ? 1 : m3 < 0 ? 0 : 0.5; n++; }   // ~3 min momentum
+      if (c1.length >= 6) { const r = c1.slice(-3), q = c1.slice(-6, -3);
+        const hh = Math.max(...r.map(x => x.h)) > Math.max(...q.map(x => x.h)), hl = Math.min(...r.map(x => x.l)) > Math.min(...q.map(x => x.l));
+        const lh = Math.max(...r.map(x => x.h)) < Math.max(...q.map(x => x.h)), ll = Math.min(...r.map(x => x.l)) < Math.min(...q.map(x => x.l));
+        const good = leader === 'UP' ? (hh && hl) : (lh && ll), bad = leader === 'UP' ? (lh && ll) : (hh && hl);
+        pts += good ? 1 : bad ? 0 : 0.5; n++; }
+      // distance from strike in ATR units, in the leader's favour
+      let A = 0, k = 0; for (let i = Math.max(1, c1.length - 14); i < c1.length; i++) { A += Math.max(c1[i].h - c1[i].l, Math.abs(c1[i].h - c1[i - 1].c), Math.abs(c1[i].l - c1[i - 1].c)); k++; }
+      A = (o.zones && o.zones.atr) || (k ? A / k : spot * 0.0005);
+      const dAtr = dir * (spot - strike) / (A || 1);
+      pts += cl(0.5 + dAtr / 4); n++;
+      ch = n ? pts / n : 0.5;
+    }
+    // 2) pressure: directional agreement and strength of LIVE 10s / 1 MIN / 3 MIN (continuous)
+    let pr = 0.5;
+    { const vals = [P.live, P.m1, P.m3].filter(v => v != null).map(v => leader === 'UP' ? v : 1 - v);
+      if (vals.length) pr = cl(0.5 + (vals.reduce((a, b) => a + b, 0) / vals.length - 0.5) * 2.5); }
+    // 3) zones: support behind price, room ahead, no opposing zone between price and strike
+    let zn = 0.5;
+    {
+      const zd = o.zones && o.zones.demand, zs = o.zones && o.zones.supply;
+      let A = 0, k = 0; for (let i = Math.max(1, c1.length - 14); i < c1.length; i++) { A += Math.max(c1[i].h - c1[i].l, Math.abs(c1[i].h - c1[i - 1].c), Math.abs(c1[i].l - c1[i - 1].c)); k++; }
+      A = (o.zones && o.zones.atr) || (k ? A / k : spot * 0.0005);
+      const support = leader === 'UP' ? zd : zs, block = leader === 'UP' ? zs : zd;   // zone behind / zone ahead
+      let sup = 0.5, room = 0.6;
+      if (support) { const gap = leader === 'UP' ? spot - support.top : support.bot - spot; sup = gap <= A * 1.5 ? 1 : gap <= A * 3 ? 0.7 : 0.55; }
+      if (block) { const gap = leader === 'UP' ? block.bot - spot : spot - block.top; room = gap >= A * 2 ? 1 : gap >= A ? 0.7 : 0.35; } else room = 0.9;
+      zn = 0.4 * sup + 0.35 * room + 0.25 * (zoneBetween ? 0 : 1);
+    }
+    // 4) stability / flip risk
+    let st = cl(1 - flip / 0.5);           // flip 0% -> 1, 25% -> 0.5, >=50% -> 0
+    if (o.flipWarn) st *= 0.6;
+    // 5) model (modest)
+    const md = cl(pLead);
+    const parts = { chart: ch, pressure: pr, zones: zn, stability: st, model: md };
+    const score = Math.max(0, Math.min(0.99, 0.25 * ch + 0.25 * pr + 0.15 * zn + 0.20 * st + 0.15 * md));
     const grade = score >= 0.90 ? 'A' : score >= 0.80 ? 'B' : score >= 0.70 ? 'C' : null;
-    return { score, grade, leader, pLead, z, flip, flipLikely, mathOk, confirmOk, missing, ok, conf, lockReady: mathOk && confirmOk, label: conf >= 0.85 ? 'HIGH' : conf >= 0.7 ? 'MEDIUM' : 'LOW' };
+    return { score, grade, parts, leader, pLead, z, flip, flipLikely, mathOk, confirmOk, missing, ok, conf, lockReady: mathOk && confirmOk, label: conf >= 0.85 ? 'HIGH' : conf >= 0.7 ? 'MEDIUM' : 'LOW' };
   }
   // exit helpers: pressure flipped hard against side (>=65% opposite on LIVE and 1 MIN), chart trend break (EMA9/21 against side)
   function exitSignals(o, side) {

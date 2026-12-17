@@ -105,7 +105,7 @@ function serverConfluence(m, sg) {
 function serverLock(m, sg) {
   const c1 = S.c1; if (c1.length < 25 || !m.strike || !S.spot || sg.pUpRaw == null) return null;
   const z = CI.zones1m(c1, S.spot);
-  return Confluence.lockCheck({ c1, strike: m.strike, spot: S.spot, p: pressObj(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z, flipChance: sg.flipChance, flipWarn: sg.flipWarn && sg.call !== "COIN FLIP" ? sg.flipWarn : null });
+  return Confluence.lockCheck({ c1, strike: m.strike, spot: S.spot, p: pressObj(), zones: { demand: z.demand, supply: z.supply, atr: z.atr }, pUpRaw: sg.pUpRaw, z: sg.z, flipChance: sg.flipChance, flipWarn: sg.flipWarn && sg.call !== "COIN FLIP" ? sg.flipWarn : null });
 }
 function guideTick() {
   const m = S.market; if (!m || !m.strike || S.spot == null || S.sigma == null) return;
@@ -124,6 +124,7 @@ function guideTick() {
     H.entries.unshift(e);
   }
   const lkg = serverLock(m, sg);
+  if (e.gradeV !== 3) { delete e.gradeScore; delete e.grade; delete e.gradeSide; e.gradeV = 3; }
   if (lkg && lkg.score != null && (!e.gradeScore || lkg.score > e.gradeScore)) { e.gradeScore = +lkg.score.toFixed(3); e.grade = lkg.grade; e.gradeSide = lkg.leader; }
   const nearlySide = gvR && gvR.nearly && gvR.lockChk ? gvR.lockChk.leader : null;
   if (!e && nearlySide) { e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', result: null }; H.entries.unshift(e); }

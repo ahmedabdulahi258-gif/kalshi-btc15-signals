@@ -378,7 +378,7 @@ const pressObjC = () => ({ live: pressure(10e3)?.buy ?? null, m1: pressure(60e3)
 function clientLock(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null || sg.pUpRaw == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
-  return Confluence.lockCheck({ c1: c1b, strike: m.strike, spot, p: pressObjC(), zones: { demand: z.demand, supply: z.supply }, pUpRaw: sg.pUpRaw, z: sg.z, flipChance: sg.flipChance, flipWarn: sg.flipWarn && sg.call !== "COIN FLIP" ? sg.flipWarn : null });
+  return Confluence.lockCheck({ c1: c1b, strike: m.strike, spot, p: pressObjC(), zones: { demand: z.demand, supply: z.supply, atr: z.atr }, pUpRaw: sg.pUpRaw, z: sg.z, flipChance: sg.flipChance, flipWarn: sg.flipWarn && sg.call !== "COIN FLIP" ? sg.flipWarn : null });
 }
 function clientConfluence(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
@@ -838,8 +838,9 @@ function cpTick() {
     if (nd) { const left = nd.from - el_s; nx = left > 0 ? `next: ${nd.name} call in ${mmss(left)}` : `${nd.name} call due now`; }
   }
   const lr = LK[m.ticker];
+  const pc = v => Math.round(v * 100) + '%';
   const lkc = window.__gv && window.__gv.lockChk;
-  const gNow = lkc && lkc.score != null ? `<span class="cp gr ${lkc.grade || 'N'}">${lkc.grade ? 'Grade ' + lkc.grade : 'No grade'} · ${Math.round(lkc.score * 100)}% ${lkc.leader}</span>` : '';
+  const gNow = lkc && lkc.score != null ? `<span class="cp gr ${lkc.grade || 'N'}">${lkc.grade ? 'Grade ' + lkc.grade : 'No grade'} · ${Math.round(lkc.score * 100)}% ${lkc.leader}${lkc.parts ? `<small class="gb">chart ${pc(lkc.parts.chart)} · pressure ${pc(lkc.parts.pressure)} · zones ${pc(lkc.parts.zones)} · stability ${pc(lkc.parts.stability)} · model ${pc(lkc.parts.model)}</small>` : ''}</span>` : '';
   const lockTxt = lr && lr.locked ? `<span class="cp lk">🔒 LOCKED · ${lr.locked}</span>` : '';
   el.innerHTML = CP_DEFS.map(cell).join('') + gNow + lockTxt + (nx ? `<span class="nx">${nx}</span>` : '');
   el.title = 'Checkpoint calls: forced UP/DOWN picks from the combined lean (model, chart, pressure, zones). Start ≈ 45s into the round, then at 7:00 and 2:00 left. Frozen once made. Indicator only.';
@@ -928,12 +929,13 @@ function cpHistory() {
   tb.forEach((tr, i) => { const e = hs[i]; if (!e) return; const r = CP[e.ticker] || {}; const td = tr.children[1]; if (!td || td.querySelector('.cpk')) return;
     const s = CP_DEFS.map(d => { const c = r[d.k]; if (!c) return `${d.name} —`; const res = r.result ? (c.side === r.result ? ' ✓' : ' ✗') : ''; const tgs = c.target != null ? ` → $${Math.round(c.target).toLocaleString()}${c.reached === true ? ' reached ✓' : c.reached === false ? ' missed' : ''}` : ''; return `${d.name} ${c.side} ${Math.round(c.conf * 100)}%${res}${tgs}`; }).join(' · ');
     td.insertAdjacentHTML('beforeend', `<small class="cpk">Checkpoints: ${s}</small>`);
-    const gk = LK[e.ticker]; if (gk && gk.best != null && !td.querySelector('.grk')) td.insertAdjacentHTML('beforeend', `<small class="cpk grk">Best grade: ${gk.bestGrade ? gk.bestGrade : '—'} · ${Math.round(gk.best * 100)}%${gk.bestSide ? ' ' + gk.bestSide : ''}${e.result && gk.bestSide ? (gk.bestSide === e.result ? ' ✓' : ' ✗') : ''}</small>`);
+    const gk = LK[e.ticker]; if (gk && gk.best != null && !td.querySelector('.grk')) td.insertAdjacentHTML('beforeend', `<small class="cpk grk">Best grade: ${gk.bestGrade ? gk.bestGrade : '—'} · ${Math.round(gk.best * 100)}% confluence${gk.bestSide ? ' ' + gk.bestSide : ''}${e.result && gk.bestSide ? (gk.bestSide === e.result ? ' ✓' : ' ✗') : ''}</small>`);
     const lr = LK[e.ticker]; if (lr && lr.locked && !td.querySelector('.lkk')) td.insertAdjacentHTML('beforeend', `<small class="cpk lkk" style="color:#f5c542">🔒 LOCKED · ${lr.locked}${e.result ? (lr.locked === e.result ? ' ✓ held' : ' ✗ flipped') : ''}</small>`); });
 }
 
 // ---------------- lock tracking per round (lock v2, 95%+) ----------------
 const LK_LS = 'btc15_locks_v2';
+const GRADE_V = 3;
 let LK = {}; try { LK = JSON.parse(localStorage.getItem(LK_LS) || '{}') || {}; } catch (e) { LK = {}; }
 const lkSave = () => { try { const ks = Object.keys(LK).sort((a, b) => (LK[b].close || 0) - (LK[a].close || 0)); for (const k of ks.slice(400)) delete LK[k]; localStorage.setItem(LK_LS, JSON.stringify(LK)); } catch (e) {} };
 function trackLock(gv, m) {
@@ -942,11 +944,12 @@ function trackLock(gv, m) {
   let ch = false;
   // peak grade of the round (best combined score seen) + side at that moment
   const lk = gv.lockChk;
-  if (lk && lk.score != null && nowEx() < r.close && (r.best == null || lk.score > r.best)) { r.best = +lk.score.toFixed(3); r.bestSide = lk.leader; r.bestGrade = lk.grade; ch = true; }
+  if (r.gv !== GRADE_V) { delete r.best; delete r.bestSide; delete r.bestGrade; r.gv = GRADE_V; ch = true; }
+  if (lk && lk.score != null && nowEx() < r.close && (r.best == null || lk.score > r.best)) { r.bestParts = lk.parts || null; r.best = +lk.score.toFixed(3); r.bestSide = lk.leader; r.bestGrade = lk.grade; ch = true; }
   if (gv.state === 'LOCKED' && gv.side && !r.locked) { r.locked = gv.side; r.t = nowEx(); r.conf = gv.G.lockConf ?? null; ch = true; }
   if (r.locked && gv.G && gv.G.lockBroken && !r.lost) { r.lost = true; ch = true; }
   // merge server-recorded locks (covers reloads / other devices)
-  for (const e of (K && K.history) || []) if (e.gradeScore != null && (!LK[e.ticker] || LK[e.ticker].best == null || e.gradeScore > LK[e.ticker].best)) { LK[e.ticker] = { ...(LK[e.ticker] || {}), close: Date.parse(e.close), best: e.gradeScore, bestGrade: e.grade ?? null, bestSide: e.gradeSide ?? null }; ch = true; }
+  for (const e of (K && K.history) || []) if (e.gradeV === GRADE_V && e.gradeScore != null && (!LK[e.ticker] || LK[e.ticker].gv !== GRADE_V || LK[e.ticker].best == null || e.gradeScore > LK[e.ticker].best)) { LK[e.ticker] = { ...(LK[e.ticker] || {}), gv: GRADE_V, close: Date.parse(e.close), best: e.gradeScore, bestGrade: e.grade ?? null, bestSide: e.gradeSide ?? null }; ch = true; }
   for (const e of (K && K.history) || []) if (e.locked && (!LK[e.ticker] || !LK[e.ticker].locked)) { LK[e.ticker] = { ...(LK[e.ticker] || {}), close: Date.parse(e.close), locked: e.locked, t: e.lockedAt ? Date.parse(e.lockedAt) : Date.parse(e.close) - 60e3, conf: e.lockConf ?? null, lost: !!e.lockLost }; ch = true; }
   if (ch) { lkSave(); cpMarkerSig = ''; }
 }
