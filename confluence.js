@@ -171,7 +171,10 @@
     if (!mathOk) conf = Math.min(conf, 0.6);
     conf = Math.max(0.02, Math.min(0.99, conf));
     const confirmOk = missing.length === 0;
-    return { leader, pLead, z, flip, flipLikely, mathOk, confirmOk, missing, ok, conf, lockReady: mathOk && confirmOk, label: conf >= 0.85 ? 'HIGH' : conf >= 0.7 ? 'MEDIUM' : 'LOW' };
+    // grade score: leader model probability weighted by how many of the 4 checks agree (all agree => the model probability itself)
+    const score = Math.max(0, Math.min(0.99, pLead * (0.70 + 0.30 * confShare)));
+    const grade = score >= 0.90 ? 'A' : score >= 0.80 ? 'B' : score >= 0.70 ? 'C' : null;
+    return { score, grade, leader, pLead, z, flip, flipLikely, mathOk, confirmOk, missing, ok, conf, lockReady: mathOk && confirmOk, label: conf >= 0.85 ? 'HIGH' : conf >= 0.7 ? 'MEDIUM' : 'LOW' };
   }
   // exit helpers: pressure flipped hard against side (>=65% opposite on LIVE and 1 MIN), chart trend break (EMA9/21 against side)
   function exitSignals(o, side) {

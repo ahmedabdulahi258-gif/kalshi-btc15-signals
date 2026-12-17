@@ -105,3 +105,4 @@ td .cpk{display:block;color:#94a3b8;font-size:11px;margin-top:2px}
 .cp-row .cp{display:flex;flex-direction:column;align-items:center;line-height:1.3}
 .cp-row .cp .l2{font-size:12px}
 .cp-row .cp.lk{color:#f5c542;border-color:#d4a017}
+.cp-row .cp.gr.A{color:#86efac;border-color:#22c55e}.cp-row .cp.gr.B{color:#fde68a;border-color:#d4a017}.cp-row .cp.gr.C{color:#fdba74;border-color:#f97316}.cp-row .cp.gr.N{color:var(--mut)}

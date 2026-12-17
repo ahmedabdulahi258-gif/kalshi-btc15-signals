@@ -123,6 +123,8 @@ function guideTick() {
     e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', minsLeft: +left.toFixed(2), result: null };
     H.entries.unshift(e);
   }
+  const lkg = serverLock(m, sg);
+  if (lkg && lkg.score != null && (!e.gradeScore || lkg.score > e.gradeScore)) { e.gradeScore = +lkg.score.toFixed(3); e.grade = lkg.grade; e.gradeSide = lkg.leader; }
   const nearlySide = gvR && gvR.nearly && gvR.lockChk ? gvR.lockChk.leader : null;
   if (!e && nearlySide) { e = { ticker: m.ticker, time: new Date().toISOString(), close: m.close, strike: m.strike, spot: S.spot, call: 'NO EDGE', conf: null, reason: 'no directional call logged', yesAsk: m.yesAsk, noAsk: m.noAsk, kalshiFav: m.yesAsk >= m.noAsk ? 'UP' : 'DOWN', result: null }; H.entries.unshift(e); }
   if (e && nearlySide && !e.nearly) { e.nearly = nearlySide; e.nearlyMissing = gvR.lockChk.missing; saveH(); }
