@@ -3,7 +3,13 @@
   const TH = {
     pressLive: 0.55, press1m: 0.55, press3m: 0.52, book: 0.55,   // pressure leaning thresholds (buy share for UP; sell share for DOWN)
     maxAsk: 0.85,            // don't ENTER a side whose Kalshi ask is >= 85c
-    modelDisagree: 0.35,     // don't ENTER if model P(side) < 35%
+    modelDisagree: 0.50,     // don't ENTER a side the model itself favors against (P(side) < 50%);
+                             // was 0.35, which let confluence enter against the model lean and
+                             // guide EXIT it the same tick (crossed strike / P(side) < 52%)
+    minConf: 0.70,           // ENTER only on HIGH confluence. Backtest on the 60-round history
+                             // (2026-12-18 snapshot): HIGH entries 9/13 = 69%, MEDIUM 2/9 = 22%
+                             // (EV +13.5c vs -27.8c per contract at entry ask, hold-to-settlement).
+                             // Was 0.50, i.e. MEDIUM was enough to ENTER.
     holdMs: 5000,            // confluence must hold 5s
     zoneNearAtr: 1.0         // "nearby" zone = within 1x 1m ATR
   };
@@ -90,8 +96,8 @@
       add('edge', 'down', edgeDn, `Model ${((1 - M.pUp) * 100).toFixed(0)}% vs Kalshi ${Math.round(M.noAsk * 100)}¢`);
       if (M.yesAsk >= TH.maxAsk) guardUp = `Kalshi UP already ${Math.round(M.yesAsk * 100)}¢ (too expensive)`;
       if (M.noAsk >= TH.maxAsk) guardDn = `Kalshi DOWN already ${Math.round(M.noAsk * 100)}¢ (too expensive)`;
-      if (M.pUp < TH.modelDisagree) guardUp = `model strongly disagrees (${(M.pUp * 100).toFixed(0)}% up)`;
-      if (1 - M.pUp < TH.modelDisagree) guardDn = `model strongly disagrees (${((1 - M.pUp) * 100).toFixed(0)}% down)`;
+      if (M.pUp < TH.modelDisagree) guardUp = `model disagrees (${(M.pUp * 100).toFixed(0)}% up)`;
+      if (1 - M.pUp < TH.modelDisagree) guardDn = `model disagrees (${((1 - M.pUp) * 100).toFixed(0)}% down)`;
     }
     // ---- combine ----
     const side = s => {
@@ -121,8 +127,8 @@
     };
     const cUp = conf('up'), cDn = conf('down');
     const label = c => c >= 0.70 ? 'HIGH' : c >= 0.50 ? 'MEDIUM' : 'LOW';
-    if (call === 'UP' && cUp < 0.50) call = null;
-    if (call === 'DOWN' && cDn < 0.50) call = null;
+    if (call === 'UP' && cUp < TH.minConf) call = null;
+    if (call === 'DOWN' && cDn < TH.minConf) call = null;
     // reason from agreeing factors
     const reasonFor = s => {
       const parts = [];
