@@ -130,7 +130,8 @@ try { const c = JSON.parse(localStorage.getItem(LS_K) || 'null'); if (c && c.mar
 let kBusyAt = 0, kSrc = 'relay', directAt = 0, directBusy = false, directFails = 0;
 function applyRelayCb(cb, publishedAt) {
   if (!cb) return;
-  relayCb = cb; relayCbAt = Date.now();
+  relayCb = cb; relayCbAt = publishedAt || Date.now();
+  if (Date.now() - relayCbAt > 45000) return; // stale relay state: keep data for reference, don't drive spot/chart/pressure
   const wsStale = Date.now() - wsLast > 10000 || Date.now() - lastTradeT > 20000;
   if (cb.spot != null && (cb.spotSource === 'brti-proxy' || wsStale || spot == null)) {
     spot = cb.spot; relaySpotAt = Date.now();
