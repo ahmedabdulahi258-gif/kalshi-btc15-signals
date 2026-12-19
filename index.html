@@ -54,14 +54,14 @@
 </section>
 
 <section class="card chartcard">
-  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="5">5s</button><button data-tf="60" class="on">1m</button><button data-tf="180">3m</button><button id="znBtn" class="zon">Zones: ON</button><button id="tgBtn" class="tgo">Targets: ON</button></div>
+  <div class="row-h"><div class="tfs" id="tfs"><button data-tf="1">1s</button><button data-tf="5" class="on">5s</button><button data-tf="60">1m</button><button id="znBtn" class="zon">Zones: ON</button><button id="tgBtn" class="tgo">Targets: ON</button></div>
   <small id="legend" class="legend">&nbsp;</small></div>
   <div id="chartWrap"><div id="chart"></div><div id="vS" class="vline"><span>START</span></div><div id="vE" class="vline"><span>END</span></div><canvas id="zoneCv"></canvas></div>
   <div class="cap">Pinch / drag to zoom &amp; pan · press &amp; hold for crosshair · dashed amber = strike · blue lines = 15‑min window · bars below = buy−sell volume per candle</div>
 </section>
 
 <section class="card" id="zonePanel">
-  <div class="row-h"><b>Next predicted zones</b><small>estimate · based on <span id="zpTf">1m</span> chart</small></div>
+  <div class="row-h"><b>Next predicted zones</b><small>estimate · based on <span id="zpTf">5s</span> chart</small></div>
   <div class="zgrid"><div class="zrow dem" id="zDem">—</div><div class="zrow sup" id="zSup">—</div></div>
   <div class="cap">Picks the nearest demand zone below price and supply zone above it, ranked by buy/sell volume, touches and recency; untested zones (price hasn't revisited them since they formed) are preferred, and a tested one is used only if no untested zone is in reach. An estimate, not a guarantee.</div>
 </section>
@@ -86,5 +86,5 @@
 <script src="confluence.js?v=5"></script>
 <script src="confl_inputs.js?v=1"></script>
 <script src="model.js?v=3"></script>
-<script src="app.js?v=37"></script>
+<script src="app.js?v=38"></script>
 </body></html>
