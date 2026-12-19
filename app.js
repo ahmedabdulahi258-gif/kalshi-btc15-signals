@@ -9,7 +9,7 @@ const hhmm = ms => { const d = new Date(ms); return (d.getHours() % 12 || 12) + 
 const hhmmss = ms => { const d = new Date(ms); return (d.getHours() % 12 || 12) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
 
 // ---------------- data stores ----------------
-const c5 = new Map(), c1 = new Map();            // bucketStartSec -> candle
+const c1s = new Map(), c5 = new Map(), c1 = new Map(); // bucketStartSec -> candle (1s/5s/1m)
 const flow = [];                                  // [tMs, buyVol, sellVol] last 5 min
 const seen = new Set(); let earliestFlowT = Infinity, lastTradeT = 0, spot = null, lastPx = null;
 let dirty = true, wsLast = 0, wsState = 'connecting', bookAt = 0;
@@ -39,7 +39,7 @@ function ingest(id, tMs, px, sz, makerSide, isLive) {
   live1 = !!isLive;
   if (id != null) { if (seen.has(id)) return; seen.add(id); if (seen.size > 40000) { let n = 0; for (const x of seen) { seen.delete(x); if (++n > 10000) break; } } }
   const takerBuy = makerSide === 'sell';           // maker 'sell' => aggressive buyer
-  applyTrade(c5, 5, tMs, px, sz, takerBuy); applyTrade(c1, 60, tMs, px, sz, takerBuy);
+  applyTrade(c1s, 1, tMs, px, sz, takerBuy); applyTrade(c5, 5, tMs, px, sz, takerBuy); applyTrade(c1, 60, tMs, px, sz, takerBuy);
   flow.push([tMs, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   tape.push([tMs, px, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   if (isLive) scheduleBars();
@@ -62,7 +62,7 @@ function drawBars() {
   const bi = effectiveBook();
   setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; }
 }
-function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
+function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); for (const [k] of c1s) if (k < Date.now() / 1000 - 1800) c1s.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
 
 // fetch with a hard timeout (a hung connection after phone sleep / network switch / VM pause must never block polling)
 function fetchT(u, ms = 6000, o = {}) { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); return fetch(u, { cache: 'no-store', ...o, signal: c.signal }).finally(() => clearTimeout(t)); }
@@ -105,7 +105,7 @@ function connect() {
     wsLast = Date.now(); if (wsState !== 'live') { wsState = 'live'; setStatus(); if (everLive) backfillTrades(3, 0); everLive = true; }
     const m = JSON.parse(ev.data);
     if (m.type === 'match' || m.type === 'last_match') ingest(+m.trade_id, Date.parse(m.time), +m.price, +m.size, m.side, m.type === 'match');
-    else if (m.type === 'ticker' && m.price && Date.now() - relaySpotAt > 30000) { spot = +m.price; dirty = true; }
+    else if (m.type === 'ticker' && m.price) { applyTrade(c1s, 1, Date.now(), +m.price, 0, true); if (Date.now() - relaySpotAt > 30000) spot = +m.price; dirty = true; }
     else if (m.type === 'snapshot') { bookAt = Date.now(); book.bids = new Map(m.bids.map(x => [x[0], +x[1]])); book.asks = new Map(m.asks.map(x => [x[0], +x[1]])); calcBook(); }
     else if (m.type === 'l2update') { bookAt = Date.now(); for (const [s, p, q] of m.changes) { const mp = s === 'buy' ? book.bids : book.asks; if (+q === 0) mp.delete(p); else mp.set(p, +q); } calcBook(); }
     else if (m.type === 'error') console.warn('ws error', m.message || m.reason || m);
@@ -146,6 +146,13 @@ function applyRelayCb(cb, publishedAt) {
     }
   };
   merge(c5, cb.candles5s); merge(c1, cb.candles1m);
+  // 1s candles arrive compact: {t0, p0, r:[[do,dh,dl,dc]|null,...]} offsets from p0
+  const k1 = cb.candles1s;
+  if (k1 && Array.isArray(k1.r)) {
+    const rows = [];
+    for (let i = 0; i < k1.r.length; i++) { const r = k1.r[i]; if (r) rows.push([k1.t0 + i, k1.p0 + r[0], k1.p0 + r[1], k1.p0 + r[2], k1.p0 + r[3], 0, 0]); }
+    merge(c1s, rows);
+  }
   dirty = true;
 }
 function acceptK(j, slot) {
@@ -251,7 +258,7 @@ function setStatus() {
 setInterval(setStatus, 1000);
 
 // ---------------- chart ----------------
-let tf = 60, chart, candleS, deltaS, strikeLine = null, curWinClose = null, fitDone = {};
+let tf = 5, chart, candleS, deltaS, strikeLine = null, curWinClose = null, fitDone = {};
 function initChart() {
   const el = $('chart');
   chart = LightweightCharts.createChart(el, {
@@ -271,50 +278,113 @@ function initChart() {
   chart.subscribeCrosshairMove(p => { legendFor(p.time ? p : null); });
   chart.timeScale().subscribeVisibleTimeRangeChange(placeLines);
   new ResizeObserver(placeLines).observe(el);
+  // any manual pan/zoom pauses follow-scroll until timeframe/round changes
+  for (const ev of ['pointerdown', 'wheel', 'touchstart']) el.addEventListener(ev, () => { follow = false; }, { passive: true });
 }
 let lastBars = [];
+const TF_MAP = () => tf === 1 ? c1s : tf === 5 ? c5 : c1;
 function barsFor(frame) {
-  let src;
-  if (frame === 5) src = [...c5.values()];
-  else if (frame === 60) src = [...c1.values()];
-  else { // aggregate 1m -> 3m (aligned to 180s)
-    const m = new Map();
-    for (const c of [...c1.values()].sort((a, b) => a.t - b.t)) {
-      if (c.o == null) continue; const k = Math.floor(c.t / 180) * 180; let a = m.get(k);
-      if (!a) m.set(k, a = { t: k, o: c.o, h: c.h, l: c.l, c: c.c, buy: 0, sell: 0, flowOk: true });
-      a.h = Math.max(a.h, c.h); a.l = Math.min(a.l, c.l); a.c = c.c; a.buy += c.buy; a.sell += c.sell;
-      if (c.t < flowFrom1m()) a.flowOk = false;
-      if (c.pb) { a.pb = a.pb || {}; for (const k in c.pb) a.pb[k] = (a.pb[k] || 0) + c.pb[k]; }
-    }
-    src = [...m.values()];
+  const src0 = frame === 1 ? c1s : frame === 5 ? c5 : c1;
+  let src = [...src0.values()].filter(c => c.o != null && c.c != null && isFinite(c.h) && isFinite(c.l) && isFinite(c.o) && isFinite(c.c)).sort((a, b) => a.t - b.t);
+  const cut = frame === 1 ? 900 : frame === 5 ? 420 : 240;
+  return src.slice(-cut);
+}
+// fill missing buckets with flat candles so the time axis stays honest
+// (LightweightCharts spaces by index; gaps would compress time)
+function fillBars(bars, frame) {
+  if (!bars.length) return bars;
+  const out = [bars[0]];
+  for (let i = 1; i < bars.length; i++) {
+    const prev = out[out.length - 1], c = bars[i];
+    for (let t = prev.t + frame; t < c.t && out.length < 1200; t += frame)
+      out.push({ t, o: prev.c, h: prev.c, l: prev.c, c: prev.c, buy: 0, sell: 0, flat: true });
+    out.push(c);
   }
-  src = src.filter(c => c.o != null && c.c != null && isFinite(c.h) && isFinite(c.l) && isFinite(c.o) && isFinite(c.c)).sort((a, b) => a.t - b.t);
-  const cut = frame === 5 ? 700 : frame === 60 ? 300 : 120; return src.slice(-cut);
+  return out;
 }
 const flowFrom1m = () => isFinite(earliestFlowT) ? Math.ceil(earliestFlowT / 60000) * 60 : Infinity;
-function hasFlow(c) { return c.flowOk === false ? false : (tf === 60 ? c.t >= flowFrom1m() : tf === 5 ? true : true) && (c.buy + c.sell) > 0; }
-function render() {
+function hasFlow(c) { return !c.flat && c.flowOk !== false && (tf === 60 ? c.t >= flowFrom1m() : true) && (c.buy + c.sell) > 0; }
+// ---- smooth live edge: interpolate displayed price toward spot and
+// update only the last bar via series.update() in a rAF loop (~30fps),
+// instead of full setData() redraws on every tick.
+let dispPx = null, lastRenderedT = 0, lastFullRender = 0, follow = true, view = null;
+const TF_WINDOW = () => tf === 1 ? 300 : tf === 5 ? 600 : 2700; // visible seconds
+function liveBar() {
+  const nowS = Math.floor(Date.now() / 1000), bucket = Math.floor(nowS / tf) * tf;
+  const base = TF_MAP().get(bucket);
+  const prev = lastBars.length ? lastBars[lastBars.length - 1] : null;
+  const px = dispPx != null ? dispPx : spot;
+  if (px == null) return null;
+  if (base && base.o != null) return { t: bucket, o: base.o, h: Math.max(base.h, px), l: Math.min(base.l, px), c: px, buy: base.buy, sell: base.sell };
+  if (prev && prev.t === bucket) return { ...prev, h: Math.max(prev.h, px), l: Math.min(prev.l, px), c: px };
+  const o = prev ? prev.c : px;
+  return { t: bucket, o, h: Math.max(o, px), l: Math.min(o, px), c: px, buy: 0, sell: 0 };
+}
+function renderLive() {
+  if (!chart || !lastBars.length) return;
+  const lb = liveBar(); if (!lb) return;
+  if (lb.t < lastRenderedT) return;
+  if (lb.t > lastRenderedT + tf) { render(true); return; } // gap: rebuild
+  try {
+    candleS.update({ time: lb.t, open: lb.o, high: lb.h, low: lb.l, close: lb.c });
+    if (hasFlow(lb)) deltaS.update({ time: lb.t, value: lb.buy - lb.sell, color: lb.buy >= lb.sell ? 'rgba(34,197,94,.75)' : 'rgba(239,68,68,.75)' });
+    lastRenderedT = lb.t;
+    if (lastBars.length && lastBars[lastBars.length - 1].t === lb.t) lastBars[lastBars.length - 1] = lb; else lastBars.push(lb);
+  } catch (e) { render(true); }
+}
+let rafLast = 0, legendLast = 0;
+function smoothLoop(ts) {
+  requestAnimationFrame(smoothLoop);
+  if (document.hidden || !chart) return;
+  const dt = ts - rafLast; if (dt < 33) return; rafLast = ts; // ~30fps cap
+  if (spot != null) {
+    if (dispPx == null || Math.abs(spot - dispPx) > 60) dispPx = spot;
+    else {
+      const wsLive = Date.now() - wsLast < 6000;
+      const tau = wsLive ? 110 : 650; // relay spot steps every 15s: glide longer
+      dispPx += (spot - dispPx) * (1 - Math.exp(-dt / tau));
+      if (Math.abs(spot - dispPx) < 0.005) dispPx = spot;
+    }
+    renderLive();
+  }
+  if (follow && view) {
+    const nowS = Date.now() / 1000, win = TF_WINDOW();
+    const close = K && K.market ? Math.floor(Date.parse(K.market.close) / 1000) : null;
+    let to = nowS + win * 0.28; if (close) to = Math.min(close + tf * 2, Math.max(to, Math.min(close + tf * 2, nowS + tf * 4)));
+    const from = to - win, k = 1 - Math.exp(-dt / 280);
+    view.from += (from - view.from) * k; view.to += (to - view.to) * k;
+    if (Math.abs(view.to - to) > 0.02) { try { chart.timeScale().setVisibleRange({ from: view.from, to: view.to }); } catch (e) {} }
+  }
+  if (zonesOn) drawZones();
+  if (ts - legendLast > 300) { legendLast = ts; placeLines(); legendFor(null); }
+}
+function render(force) {
   if (!chart) return;
-  const bars = barsFor(tf); lastBars = bars; if (!bars.length) return;
+  const bars = fillBars(barsFor(tf), tf); if (!bars.length) return;
+  const close = K && K.market ? Math.floor(Date.parse(K.market.close) / 1000) : null;
+  const key = tf + ':' + (close || 0);
+  const bucketRolled = bars[bars.length - 1].t !== lastRenderedT;
+  // full setData only on tf/round change, bucket roll, or 5s refresh;
+  // intra-bucket ticks go through the smooth rAF live-edge path
+  if (!force && fitDone[key] && !bucketRolled && Date.now() - lastFullRender < 5000) { renderLive(); return; }
+  lastBars = bars; lastFullRender = Date.now();
   const data = bars.map(c => ({ time: c.t, open: c.o, high: c.h, low: c.l, close: c.c }));
   const delta = bars.filter(hasFlow).map(c => ({ time: c.t, value: c.buy - c.sell, color: c.buy >= c.sell ? 'rgba(34,197,94,.75)' : 'rgba(239,68,68,.75)' }));
-  // whitespace out to window close so the 15-min end is visible
-  const close = K && K.market ? Math.floor(Date.parse(K.market.close) / 1000) : null, last = bars[bars.length - 1].t;
-  if (close && close > last) for (let t = last + tf; t <= close + tf; t += tf) { data.push({ time: t }); if (data.length > 2000) break; }
-  try { candleS.setData(data); } catch (e) { console.error('E:candles', e.message, JSON.stringify(data.slice(-3)), JSON.stringify(data.filter(d => d.time == null || (d.open != null && (d.high == null || d.low == null || d.close == null))).slice(0, 3))); }
-  try { deltaS.setData(delta); } catch (e) { console.error('E:delta', e.message, JSON.stringify(delta.filter(d => d.value == null || isNaN(d.value)).slice(0, 3))); }
+  try { candleS.setData(data); } catch (e) { console.error('E:candles', e.message); }
+  try { deltaS.setData(delta); } catch (e) { console.error('E:delta', e.message); }
+  lastRenderedT = bars[bars.length - 1].t;
   try { if (K && K.market && K.market.strike) {
     if (!strikeLine || strikeLine._v !== K.market.strike) { if (strikeLine) candleS.removePriceLine(strikeLine.l); strikeLine = { _v: K.market.strike, l: candleS.createPriceLine({ price: K.market.strike, color: '#f59e0b', lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: 'STRIKE' }) }; }
   } else if (strikeLine) { candleS.removePriceLine(strikeLine.l); strikeLine = null; } } catch (e) { console.error('E:strike', e.message); }
-  const key = tf + ':' + (close || 0);
-  if (!fitDone[key]) { fitDone = {}; fitDone[key] = 1; try { fitRange(close); } catch (e) { console.error('E:fit', e.message); } }
+  if (!fitDone[key]) { fitDone = {}; fitDone[key] = 1; follow = true; try { fitRange(close); } catch (e) { console.error('E:fit', e.message); } }
   try { placeLines(); } catch (e) { console.error('E:lines', e.message); } try { legendFor(null); } catch (e) { console.error('E:legend', e.message); }
+  renderLive();
 }
 function fitRange(close) {
-  const back = tf === 5 ? 6 * 60 : tf === 60 ? 40 * 60 : 150 * 60, now = Math.floor(Date.now() / 1000);
-  const from = Math.max(close ? close - 15 * 60 - back / 3 : now - back, lastBars[0] ? lastBars[0].t : now - back);
-  const to = close ? close + tf * 2 : now + tf * 3;
-  try { chart.timeScale().setVisibleRange({ from: Math.min(from, now - 60), to }); } catch (e) {}
+  const win = TF_WINDOW(), now = Date.now() / 1000;
+  let to = now + win * 0.28; if (close) to = Math.min(close + tf * 2, Math.max(to, Math.min(close + tf * 2, now + tf * 4)));
+  view = { from: to - win, to };
+  try { chart.timeScale().setVisibleRange(view); } catch (e) {}
 }
 function placeLines() {
   const m = K && K.market; const vs = $('vS'), ve = $('vE');
@@ -331,7 +401,7 @@ function legendFor(p) {
   const f = hasFlow(c) ? ` · buy ${c.buy.toFixed(2)} / sell ${c.sell.toFixed(2)} BTC · Δ ${(c.buy - c.sell >= 0 ? '+' : '')}${(c.buy - c.sell).toFixed(2)}` : '';
   $('legend').textContent = `${hhmmss(c.t * 1000)}${live ? ' (live)' : ''}  O ${c.o.toFixed(2)}  H ${c.h.toFixed(2)}  L ${c.l.toFixed(2)}  C ${c.c.toFixed(2)}${f}`;
 }
-$('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.id === 'znBtn' || b.id === 'tgBtn') return; tf = +b.dataset.tf; [...$('tfs').children].filter(x => x.id !== 'znBtn' && x.id !== 'tgBtn').forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; dirty = true; render(); });
+$('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.id === 'znBtn' || b.id === 'tgBtn') return; tf = +b.dataset.tf; [...$('tfs').children].filter(x => x.id !== 'znBtn' && x.id !== 'tgBtn').forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; follow = true; dirty = true; render(true); });
 
 // ---------------- pressure bars ----------------
 function pressure(ms) {
@@ -356,8 +426,7 @@ let lastSig = null;
 function ui() {
   const nowS = nowEx;
   drawBars();
-  $('kSpot').textContent = fmtP(spot);
-  drawBars();
+  $('kSpot').textContent = fmtP(dispPx != null ? dispPx : spot);
   { const bi = effectiveBook(); setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; } }
   let m = K && K.market; const sc = $('signal'), main = $('sigMain');
   if (K && K.nextMarket && (!m || Date.parse(m.close) <= nowEx()) && Date.parse(K.nextMarket.open) <= nowEx() && nowEx() < Date.parse(K.nextMarket.close)) m = K.nextMarket;
@@ -532,7 +601,7 @@ function updateFlipBox(sg, m, left) {
   drawSpark();
 }
 function drawSpark() {
-  const cv = $('flipSpark'); if (!cv) return; const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = 34;
+  const cv = $('flipSpark'); if (!cv) return; const dpr = Math.min(devicePixelRatio || 1, 2), w = cv.clientWidth, h = 34;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, h);
   if (flipHist.length < 2) return;
@@ -546,8 +615,11 @@ function drawSpark() {
   const lp = flipHist[flipHist.length - 1]; x.fillStyle = '#fbbf24'; x.beginPath(); x.arc(X(lp[0]), Y(lp[1]), 2.6, 0, 7); x.fill();
   x.strokeStyle = 'rgba(56,189,248,.5)'; x.setLineDash([2, 3]); const nx = X(nowEx()); x.beginPath(); x.moveTo(nx, 10); x.lineTo(nx, h - 1); x.stroke(); x.setLineDash([]);
 }
+let histSig = '';
 function history() {
   if (!K || !K.history) return;
+  const sig = K.history.length + '|' + (K.history[0] ? K.history[0].ticker + K.history[0].result + K.history[0].locked : '') + '|' + (K.stats ? K.stats.settledCalls + '/' + K.stats.pendingCalls : '');
+  if (sig === histSig) return; histSig = sig;
   const st = K.stats || {}, pct = x => x == null ? '—' : Math.round(x * 100) + '%';
   $('acc').innerHTML = `<div><b>${pct(st.accuracy)}</b><small>accuracy · ${st.correct || 0}/${st.settledCalls || 0} settled calls</small></div><div><b>${pct(st.kalshiFavAccuracy)}</b><small>Kalshi favorite, same rounds</small></div><div><b>${st.locks && st.locks.n ? Math.round(st.locks.ok / st.locks.n * 100) + '%' : '—'}</b><small>🔒 LOCKED reliability · ${st.locks ? st.locks.ok : 0}/${st.locks ? st.locks.n : 0}</small></div>${(() => { const h = K.history || []; const nl = h.filter(e => e.result && !e.locked).length; return `<div><b>${nl}</b><small>rounds settled with no lock</small></div>`; })()}<div><b>${(st.coinFlipMarkets || 0)}</b><small>coin‑flip skips</small></div>${st.confBuckets ? `<div><b>${['HIGH', 'MEDIUM'].map(k => st.confBuckets[k][1] ? Math.round(st.confBuckets[k][0] / st.confBuckets[k][1] * 100) + '%' : '—').join(' / ')}</b><small>accuracy by confidence HIGH / MEDIUM (${st.confBuckets.HIGH[1]} / ${st.confBuckets.MEDIUM[1]})</small></div>` : ''}<div><b>${(st.noEdgeMarkets || 0)}</b><small>no‑edge skips</small></div>`;
   $('accSmall').textContent = st.pendingCalls ? st.pendingCalls + ' pending' : '';
@@ -568,22 +640,22 @@ function history() {
 // ---------------- boot ----------------
 function tick() { if (dirty) { dirty = false; try { render(); } catch (e) { console.error(e && e.stack || e); } } ui(); }
 async function boot() {
-  initChart(); connect(); kPoll();
+  initChart(); requestAnimationFrame(smoothLoop); connect(); kPoll();
   await loadCandles(); backfillTrades(14, 18 * 60e3);
   setInterval(loadCandles, 20000); setInterval(pruneFlow, 30000);
-  setInterval(tick, 250); setInterval(history, 2500); setTimeout(history, 1500);
+  setInterval(tick, 250); setInterval(history, 5000); setTimeout(history, 1500);
 }
 boot();
-window.__dbg = () => ({ relayCbAt, relaySource: relayCb && relayCb.source, spotSource: relayCb && relayCb.spotSource, pressureLive: pressure(10e3), book: effectiveBook(), fh: flipHist.length,  zones: curZones.map(z => [z.type, Math.round(z.bot), Math.round(z.top), z.touches, z.tested, z.broken||false, +z.strength.toFixed(2), z.next||false]),  tf, spot, wsState, kMode, bars: lastBars.length, c5: c5.size, c1: c1.size, flow: flow.length, K: !!K, sig: lastSig });
+window.__dbg = () => ({ relayCbAt, relaySource: relayCb && relayCb.source, spotSource: relayCb && relayCb.spotSource, pressureLive: pressure(10e3), book: effectiveBook(), fh: flipHist.length,  zones: curZones.map(z => [z.type, Math.round(z.bot), Math.round(z.top), z.touches, z.tested, z.broken||false, +z.strength.toFixed(2), z.next||false]),  tf, spot, wsState, kMode, bars: lastBars.length, c1s: c1s.size, c5: c5.size, c1: c1.size, dispPx, follow, flow: flow.length, K: !!K, sig: lastSig });
 
 // ---------------- demand / supply zones (overlay canvas) ----------------
 let zonesOn = true, curZones = [], zTick = 0, nextDem = null, nextSup = null;
-const ZN = { 5: { swing: 5, look: 360 }, 60: { swing: 3, look: 180 }, 180: { swing: 2, look: 80 } };
+const ZN = { 1: { swing: 8, look: 600 }, 5: { swing: 5, look: 360 }, 60: { swing: 3, look: 180 } };
 function atr(b, n = 14) { let s = 0, k = 0; for (let i = Math.max(1, b.length - n); i < b.length; i++) { s += Math.max(b[i].h - b[i].l, Math.abs(b[i].h - b[i - 1].c), Math.abs(b[i].l - b[i - 1].c)); k++; } return k ? s / k : 10; }
 function computeZones() {
   const all = barsFor(tf), cfg = ZN[tf], b = all.slice(-cfg.look), n = b.length;
   curZones = []; nextDem = nextSup = null; if (n < 12 || spot == null) { drawZones(); zonePanel(); return; }
-  const a = atr(b), hgt = Math.max(a * (tf === 5 ? 0.18 : tf === 60 ? 0.26 : 0.32), spot * 0.00006), K_ = cfg.swing;
+  const a = atr(b), hgt = Math.max(a * (tf === 1 ? 0.12 : tf === 5 ? 0.18 : 0.26), spot * 0.00006), K_ = cfg.swing;
   const cands = [];
   for (let i = K_; i < n; i++) {
     const lo = b[i].l, hi = b[i].h; let isLo = true, isHi = true;
@@ -611,7 +683,7 @@ function computeZones() {
     let buy = 0, sell = 0, haveFlow = false, touches = 0, tested = false, lastTouch = z.i;
     for (let k = 0; k < n; k++) {
       const c = b[k];
-      if (c.t >= flowFrom || tf === 5) haveFlow = haveFlow || !!c.pb;
+      if (c.t >= flowFrom || tf < 60) haveFlow = haveFlow || !!c.pb;
       if (c.pb) for (const bk in c.pb) { const p = +bk * BIN; if (p >= z.bot - BIN / 2 && p <= z.top + BIN / 2) { const v = c.pb[bk]; if (v > 0) buy += v; else sell -= v; } }
     }
     let inZone = false;
@@ -656,7 +728,7 @@ function computeZones() {
   drawZones(); zonePanel();
 }
 function drawZones() {
-  const cv = $('zoneCv'); if (!cv || !chart) return; const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  const cv = $('zoneCv'); if (!cv || !chart) return; const dpr = Math.min(devicePixelRatio || 1, 2), W = cv.clientWidth, H = cv.clientHeight;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
   if (!zonesOn) return;
@@ -695,10 +767,15 @@ function drawZoneLabels(x, plotR) {
 }
 let lastProfileW = 0;
 function profileW() { return lastProfileW; }
+let profCache = { at: 0, bins: null, mx: 0 };
 function drawProfile(x, plotR) {
   if (!zonesOn || !tape.length) return;
-  const cut = Date.now() - 30 * 60e3, bins = new Map(); let mx = 0;
-  for (const [t, p, b, s] of tape) { if (t < cut) continue; const k = Math.round(p / BIN); const e = bins.get(k) || [0, 0]; e[0] += b; e[1] += s; bins.set(k, e); mx = Math.max(mx, e[0] + e[1]); }
+  if (Date.now() - profCache.at > 1000) {
+    const cut = Date.now() - 30 * 60e3, bins = new Map(); let mx = 0;
+    for (const [t, p, b, s] of tape) { if (t < cut) continue; const k = Math.round(p / BIN); const e = bins.get(k) || [0, 0]; e[0] += b; e[1] += s; bins.set(k, e); mx = Math.max(mx, e[0] + e[1]); }
+    profCache = { at: Date.now(), bins, mx };
+  }
+  const bins = profCache.bins, mx = profCache.mx;
   if (!mx) { lastProfileW = 0; return; } const maxW = Math.min(48, plotR * 0.15); lastProfileW = maxW;
   for (const [k, [b, s]] of bins) {
     const ya = candleS.priceToCoordinate(k * BIN + BIN / 2), yb = candleS.priceToCoordinate(k * BIN - BIN / 2);
@@ -718,12 +795,12 @@ function zoneText(z, kind) {
   return `<b>${kind === 'demand' ? 'Next demand' : 'Next supply'} $${Math.round(z.bot).toLocaleString()}–$${Math.round(z.top).toLocaleString()}</b> <span style="color:var(--mut)">(${d >= 0 ? '+' : '−'}$${Math.abs(d).toFixed(0)} from price)</span><small>${vs ? vs + ' · ' : ''}strength ${(z.strength * 100).toFixed(0)}/100 · ${z.touches} touch${z.touches > 1 ? 'es' : ''}${flow}${z.fallback ? ' · already tested (no untested zone in reach)' : ' · untested'} · estimate</small>`;
 }
 function zonePanel() {
-  $('zpTf').textContent = tf === 5 ? '5s' : tf === 60 ? '1m' : '3m';
+  $('zpTf').textContent = tf === 1 ? '1s' : tf === 5 ? '5s' : '1m';
   $('zDem').innerHTML = zoneText(nextDem, 'demand'); $('zSup').innerHTML = zoneText(nextSup, 'supply');
 }
 $('znBtn').addEventListener('click', e => { zonesOn = !zonesOn; e.currentTarget.classList.toggle('zon', zonesOn); e.currentTarget.textContent = zonesOn ? 'Zones: ON' : 'Zones: OFF'; drawZones(); });
 setInterval(() => { try { computeZones(); } catch (e) { console.error('E:zones', e.message); } }, 2000);
-setInterval(() => { if (zonesOn) drawZones(); }, 500);
+// drawZones is driven by the rAF smooth loop so overlays track follow-scroll
 
 
 // ---------------- projected UP / DOWN targets (chart price lines; indicator only) ----------------
