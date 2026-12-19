@@ -12,7 +12,8 @@ const hhmmss = ms => { const d = new Date(ms); return (d.getHours() % 12 || 12) 
 const c5 = new Map(), c1 = new Map();            // bucketStartSec -> candle
 const flow = [];                                  // [tMs, buyVol, sellVol] last 5 min
 const seen = new Set(); let earliestFlowT = Infinity, lastTradeT = 0, spot = null, lastPx = null;
-let dirty = true, wsLast = 0, wsState = 'connecting';
+let dirty = true, wsLast = 0, wsState = 'connecting', bookAt = 0;
+let relayCb = null, relayCbAt = 0, relaySpotAt = 0; // relay fallback (chart/pressure/spot) when Coinbase WS is dead
 const book = { bids: new Map(), asks: new Map() }; let bookImb = null;
 
 function bucket(map, step, tSec) {
@@ -43,7 +44,7 @@ function ingest(id, tMs, px, sz, makerSide, isLive) {
   tape.push([tMs, px, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   if (isLive) scheduleBars();
   if (tMs < earliestFlowT) earliestFlowT = tMs;
-  if (tMs >= lastTradeT) { lastTradeT = tMs; spot = px; if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
+  if (tMs >= lastTradeT) { lastTradeT = tMs; if (Date.now() - relaySpotAt > 30000) spot = px; /* BRTI-proxy relay spot wins while fresh */ if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
   dirty = true;
 }
 let barsQueued = false, lastBarDraw = 0;
@@ -52,9 +53,14 @@ function scheduleBars() { // ~8 fps max, driven by each live trade tick
   const wait = Math.max(0, 125 - (performance.now() - lastBarDraw));
   setTimeout(() => { barsQueued = false; lastBarDraw = performance.now(); try { drawBars(); } catch (e) {} }, wait);
 }
+function effectiveBook() {
+  if (bookImb != null && Date.now() - bookAt < 20000) return bookImb;
+  return relayCb && relayCb.pressure ? relayCb.pressure.book : bookImb;
+}
 function drawBars() {
   setBar('p1', pressure(10e3)?.buy ?? null); setBar('p5', pressure(60e3)?.buy ?? null); setBar('p3', pressure(180e3)?.buy ?? null);
-  setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
+  const bi = effectiveBook();
+  setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; }
 }
 function pruneFlow() { const cut = Date.now() - 6 * 60e3; flow.sort((a, b) => a[0] - b[0]); while (flow.length && flow[0][0] < cut) flow.shift(); for (const [k] of c5) if (k < Date.now() / 1000 - 4000) c5.delete(k); tape.sort((a, b) => a[0] - b[0]); const c2 = Date.now() - 60 * 60e3; while (tape.length && tape[0][0] < c2) tape.shift(); }
 
@@ -76,13 +82,13 @@ let backfilling = false;
 async function backfillTrades(maxPages, minAgeMs) {
   if (backfilling) return; backfilling = true;
   try {
-    let url = CB + '/products/BTC-USD/trades?limit=1000';
+    let url = CB + '/products/BTC-USD/trades?limit=200';
     for (let i = 0; i < maxPages; i++) {
       const [arr, h] = await jget(url, true); if (!arr.length) break;
       let oldest = Infinity;
       for (const t of arr) { const ms = Date.parse(t.time); oldest = Math.min(oldest, ms); ingest(+t.trade_id, ms, +t.price, +t.size, t.side); }
       if (Date.now() - oldest > minAgeMs) break;
-      const after = h.get('cb-after'); if (!after) break; url = CB + '/products/BTC-USD/trades?limit=1000&after=' + after;
+      const after = h.get('cb-after'); if (!after) break; url = CB + '/products/BTC-USD/trades?limit=200&after=' + after;
       await new Promise(r => setTimeout(r, 120));
     }
   } catch (e) { console.warn('backfill', e); } finally { backfilling = false; }
@@ -94,13 +100,15 @@ function connect() {
   clearTimeout(wsTimer); wsState = 'connecting'; setStatus();
   try { ws && ws.close(); } catch (e) {}
   ws = new WebSocket(WS_URL);
-  ws.onopen = () => { backoff = 500; ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD'], channels: ['matches', 'level2_50'] })); };
+  ws.onopen = () => { backoff = 500; ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD'], channels: ['matches', 'level2_50', 'heartbeat', 'ticker'] })); };
   ws.onmessage = ev => {
     wsLast = Date.now(); if (wsState !== 'live') { wsState = 'live'; setStatus(); if (everLive) backfillTrades(3, 0); everLive = true; }
     const m = JSON.parse(ev.data);
     if (m.type === 'match' || m.type === 'last_match') ingest(+m.trade_id, Date.parse(m.time), +m.price, +m.size, m.side, m.type === 'match');
-    else if (m.type === 'snapshot') { book.bids = new Map(m.bids.map(x => [x[0], +x[1]])); book.asks = new Map(m.asks.map(x => [x[0], +x[1]])); calcBook(); }
-    else if (m.type === 'l2update') { for (const [s, p, q] of m.changes) { const mp = s === 'buy' ? book.bids : book.asks; if (+q === 0) mp.delete(p); else mp.set(p, +q); } calcBook(); }
+    else if (m.type === 'ticker' && m.price && Date.now() - relaySpotAt > 30000) { spot = +m.price; dirty = true; }
+    else if (m.type === 'snapshot') { bookAt = Date.now(); book.bids = new Map(m.bids.map(x => [x[0], +x[1]])); book.asks = new Map(m.asks.map(x => [x[0], +x[1]])); calcBook(); }
+    else if (m.type === 'l2update') { bookAt = Date.now(); for (const [s, p, q] of m.changes) { const mp = s === 'buy' ? book.bids : book.asks; if (+q === 0) mp.delete(p); else mp.set(p, +q); } calcBook(); }
+    else if (m.type === 'error') console.warn('ws error', m.message || m.reason || m);
   };
   ws.onclose = ws.onerror = () => { if (wsState === 'live' || wsState === 'connecting') { wsState = 'reconnecting'; setStatus(); } clearTimeout(wsTimer); wsTimer = setTimeout(connect, backoff); backoff = Math.min(backoff * 1.7, 8000); };
 }
@@ -120,6 +128,25 @@ const kAge = () => K ? (nowEx() - K.kalshiAt) / 1000 : null; // seconds since th
 const LS_K = 'btc15_lastK';
 try { const c = JSON.parse(localStorage.getItem(LS_K) || 'null'); if (c && c.market) { K = c; kMode = 'cached'; } } catch (e) {}
 let kBusyAt = 0, kSrc = 'relay', directAt = 0, directBusy = false, directFails = 0;
+function applyRelayCb(cb, publishedAt) {
+  if (!cb) return;
+  relayCb = cb; relayCbAt = Date.now();
+  const wsStale = Date.now() - wsLast > 10000 || Date.now() - lastTradeT > 20000;
+  if (cb.spot != null && (cb.spotSource === 'brti-proxy' || wsStale || spot == null)) {
+    spot = cb.spot; relaySpotAt = Date.now();
+  }
+  const merge = (map, rows) => {
+    if (!rows) return;
+    for (const [t, o, h, l, c, buy, sell] of rows) {
+      const ex = map.get(t);
+      if (ex && ex.lt && publishedAt && ex.lt > publishedAt && !ex.relay) continue; // local live candle is newer
+      if (!ex) map.set(t, { t, o, h, l, c, buy: buy || 0, sell: sell || 0, lt: publishedAt || 0, lp: c, relay: true });
+      else if (ex.relay || wsStale) { ex.o = o; ex.h = h; ex.l = l; ex.c = c; ex.lp = c; if ((buy || 0) + (sell || 0) > 0) { ex.buy = buy; ex.sell = sell; } ex.relay = true; }
+    }
+  };
+  merge(c5, cb.candles5s); merge(c1, cb.candles1m);
+  dirty = true;
+}
 function acceptK(j, slot) {
   if (!j) return;
   // never replace a known market with a blank one while the known round is still running
@@ -128,7 +155,7 @@ function acceptK(j, slot) {
   // if a direct-from-Kalshi read is fresher than the relay's odds, keep its odds and take everything else from the relay
   if (K && K.direct && K.kalshiAt > (j.kalshiAt || 0) + 1000) j = { ...j, market: K.market, nextMarket: K.nextMarket, kalshiAt: K.kalshiAt, direct: true };
   else kSrc = 'relay';
-  K = j; if (slot != null) kSlot = slot; kMode = 'ok'; dirty = true;
+  K = j; if (slot != null) kSlot = slot; kMode = 'ok'; dirty = true; applyRelayCb(j.cb, j.publishedAt);
   try { localStorage.setItem(LS_K, JSON.stringify(j)); } catch (e) {}
 }
 // Source #2 (independent of the box): Kalshi's public API read from the browser through the keyless r.jina.ai reader (CORS-enabled; limit ~20 req/min).
@@ -210,7 +237,9 @@ setInterval(() => { try { const ag = kAge(); if (!document.hidden && ag != null 
 function setStatus() {
   const w = $('stWs'), k = $('stK');
   const live = wsState === 'live' && Date.now() - wsLast < 6000;
-  w.className = 'pill ' + (live ? 'on' : wsState === 'connecting' ? 'warn' : 'off'); w.lastChild.textContent = live ? 'LIVE · BTC tick feed' : wsState === 'connecting' ? 'Connecting…' : 'Reconnecting…';
+  const relayFresh = relayCb && Date.now() - relayCbAt < 30000;
+  w.className = 'pill ' + (live || relayFresh ? 'on' : wsState === 'connecting' ? 'warn' : 'off');
+  w.lastChild.textContent = live ? 'LIVE · BTC tick feed' : relayFresh ? 'BTC feed · relay (BRTI proxy)' : wsState === 'connecting' ? 'Connecting…' : 'Reconnecting…';
   const age = kAge();
   if (kMode === 'offline' && !K) { k.className = 'pill off'; k.lastChild.textContent = 'Kalshi OFFLINE'; }
   else if (age == null) { k.className = 'pill warn'; k.lastChild.textContent = 'Kalshi…'; }
@@ -304,7 +333,17 @@ function legendFor(p) {
 $('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.id === 'znBtn' || b.id === 'tgBtn') return; tf = +b.dataset.tf; [...$('tfs').children].filter(x => x.id !== 'znBtn' && x.id !== 'tgBtn').forEach(x => x.classList.toggle('on', x === b)); fitDone = {}; dirty = true; render(); });
 
 // ---------------- pressure bars ----------------
-function pressure(ms) { const cut = Date.now() - ms; let b = 0, s = 0; for (const f of flow) if (f[0] >= cut) { b += f[1]; s += f[2]; } return b + s > 0 ? { buy: b / (b + s), vol: b + s } : null; }
+function pressure(ms) {
+  const cut = Date.now() - ms; let b = 0, s = 0;
+  for (const f of flow) if (f[0] >= cut) { b += f[1]; s += f[2]; }
+  if (b + s > 0 && Date.now() - lastTradeT < 20000) return { buy: b / (b + s), vol: b + s };
+  const rp = relayCb && relayCb.pressure;
+  if (rp && Date.now() - relayCbAt < 45000) {
+    const v = ms <= 10000 ? rp.live : ms <= 30000 ? rp.m30 : ms <= 60000 ? rp.m1 : rp.m3;
+    if (v != null) return { buy: v, vol: 0, relay: true };
+  }
+  return b + s > 0 ? { buy: b / (b + s), vol: b + s } : null;
+}
 function setBar(pre, p) {
   const b = p == null ? 50 : p * 100; $(pre + 'b').style.width = b + '%'; $(pre + 's').style.width = (100 - b) + '%';
   $(pre + 'bt').textContent = p == null ? '' : 'BUY ' + b.toFixed(0) + '%'; $(pre + 'st').textContent = p == null ? '' : 'SELL ' + (100 - b).toFixed(0) + '%';
@@ -318,7 +357,7 @@ function ui() {
   drawBars();
   $('kSpot').textContent = fmtP(spot);
   drawBars();
-  setBar('po', bookImb); if (bookImb != null) { $('pobt').textContent = 'BIDS ' + (bookImb * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bookImb) * 100).toFixed(0) + '%'; }
+  { const bi = effectiveBook(); setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; } }
   let m = K && K.market; const sc = $('signal'), main = $('sigMain');
   if (K && K.nextMarket && (!m || Date.parse(m.close) <= nowEx()) && Date.parse(K.nextMarket.open) <= nowEx() && nowEx() < Date.parse(K.nextMarket.close)) m = K.nextMarket;
   const fresh = K && kAge() < 60;
@@ -329,7 +368,7 @@ function ui() {
   $('kLeft').textContent = left > 0 ? Math.floor(left) + ':' + pad(Math.floor((left % 1) * 60)) : '0:00';
   $('kProg').style.width = Math.min(100, Math.max(0, (1 - left / total) * 100)) + '%';
   $('kYes').textContent = m.yesAsk ? Math.round(m.yesAsk * 100) + '¢' : '—'; $('kNo').textContent = m.noAsk ? Math.round(m.noAsk * 100) + '¢' : '—';
-  if (spot && m.strike) { const d = spot - m.strike; $('kDist').textContent = (d >= 0 ? '▲ ' : '▼ ') + fmt0(d) + (d >= 0 ? ' above' : ' below') + ' strike'; $('kDist').style.color = d >= 0 ? '#22c55e' : '#ef4444'; }
+  if (spot && m.strike) { const d = spot - m.strike; $('kDist').textContent = (d >= 0 ? '▲ ' : '▼ ') + fmt0(d) + (d >= 0 ? ' above' : ' below') + ' strike' + (relayCb && relayCb.spotSource === 'brti-proxy' ? ' · BRTI proxy ±~$10' : ''); $('kDist').style.color = d >= 0 ? '#22c55e' : '#ef4444'; }
   const sg = Model.signal({ spot, strike: m.strike, minsLeft: left, sigma: sigmaNow() ?? K.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure(30e3)?.buy ?? null });
   lastSig = sg;
   updateFlipBox(sg, m, left);
@@ -374,7 +413,7 @@ function ui() {
 let lastCf = null;
 const bars1m = () => [...c1.values()].filter(c => c.o != null && c.c != null && isFinite(c.h) && isFinite(c.l)).sort((a, b) => a.t - b.t).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
 const bars5s = () => [...c5.values()].filter(c => c.o != null && c.c != null).sort((a, b) => a.t - b.t).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
-const pressObjC = () => ({ live: pressure(10e3)?.buy ?? null, m1: pressure(60e3)?.buy ?? null, m3: pressure(180e3)?.buy ?? null, book: bookImb });
+const pressObjC = () => ({ live: pressure(10e3)?.buy ?? null, m1: pressure(60e3)?.buy ?? null, m3: pressure(180e3)?.buy ?? null, book: effectiveBook() });
 function clientLock(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null || sg.pUpRaw == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
@@ -534,7 +573,7 @@ async function boot() {
   setInterval(tick, 250); setInterval(history, 2500); setTimeout(history, 1500);
 }
 boot();
-window.__dbg = () => ({ fh: flipHist.length,  zones: curZones.map(z => [z.type, Math.round(z.bot), Math.round(z.top), z.touches, z.tested, z.broken||false, +z.strength.toFixed(2), z.next||false]),  tf, spot, wsState, kMode, bars: lastBars.length, c5: c5.size, c1: c1.size, flow: flow.length, K: !!K, sig: lastSig });
+window.__dbg = () => ({ relayCbAt, relaySource: relayCb && relayCb.source, spotSource: relayCb && relayCb.spotSource, pressureLive: pressure(10e3), book: effectiveBook(), fh: flipHist.length,  zones: curZones.map(z => [z.type, Math.round(z.bot), Math.round(z.top), z.touches, z.tested, z.broken||false, +z.strength.toFixed(2), z.next||false]),  tf, spot, wsState, kMode, bars: lastBars.length, c5: c5.size, c1: c1.size, flow: flow.length, K: !!K, sig: lastSig });
 
 // ---------------- demand / supply zones (overlay canvas) ----------------
 let zonesOn = true, curZones = [], zTick = 0, nextDem = null, nextSup = null;
