@@ -5,7 +5,8 @@
     lockP: 0.97, lockFlip: 0.03, lockHoldMs: 6000, lockMinZ: 2.0,   // LOCKED: raw model P(leader) >= 97%, flip chance <= 3%, |z| >= 2.0, sustained 8s
     unlockP: 0.90, unlockFlip: 0.10,                                 // downgrade a lock only if clearly broken
     exitP: 0.52, exitFlip: 0.40, exitPressure: 0.65,                 // EXIT: entered-side P < 52%, flip chance > 40%, or opposite pressure >= 65% near strike
-    tpPrice: 0.90
+    tpPrice: 0.90,
+    maxEntryLeft: 12   // no ENTER in first 3 min of round: entries >12m left hit 55% pooled (40% Dec 21 sample) vs conf>=0.78 & <=12m 87%
   };
   function create() { return { ticker: null, entered: null, entryPrice: null, entryTime: null, exited: false, locked: null, lockedSide: null, candCall: null, candSince: null, lockSince: null, lockBroken: false, log: [], state: null }; }
   function push(G, state, reason, t) { G.log.push({ t, state, reason }); if (G.log.length > 40) G.log.shift(); }
@@ -42,7 +43,7 @@
     const cc = o.confluenceCall || null;
     if (cc !== G.candCall) { G.candCall = cc; G.candSince = now; }
     const held = cc && G.candSince != null && now - G.candSince >= 5000;
-    if (!G.entered && !G.locked && held && o.left > 0.75) {
+    if (!G.entered && !G.locked && held && o.left > 0.75 && o.left <= TH.maxEntryLeft) {
       G.entered = cc; G.entryTime = now; G.entryPrice = cc === 'UP' ? o.yesAsk : o.noAsk;
       push(G, 'ENTER ' + SIDE(cc), `Suggested entry ${SIDE(cc)} at ${G.entryPrice != null ? Math.round(G.entryPrice * 100) + '¢' : '—'} (Kalshi ask)${o.confluenceReason ? ' — ' + o.confluenceReason : ''}`, now);
     }
