@@ -536,7 +536,7 @@ function renderConfluence(gv) {
   // which side to show confidence for: entered/locked side, else confluence call, else model lean
   let side = gv.side || cf.call || null;
   if (!side) side = (cf.confUp >= cf.confDn) ? 'UP' : 'DOWN';
-  const c = side === 'UP' ? cf.confUp : cf.confDn, lab = side === 'UP' ? cf.labelUp : cf.labelDn;
+  const c = side === 'UP' ? (cf.confUpCal != null ? cf.confUpCal : cf.confUp) : (cf.confDnCal != null ? cf.confDnCal : cf.confDn), lab = side === 'UP' ? cf.labelUp : cf.labelDn;
   const lk = gv.lockChk;
   if (lk && (gv.state === 'LOCKED' || gv.nearly)) {
     const c = gv.state === 'LOCKED' && gv.G.lockConf != null ? Math.max(gv.G.lockConf, lk.conf) : lk.conf;
@@ -648,7 +648,7 @@ function history() {
     const isCall = e.call === 'UP' || e.call === 'DOWN';
     const res = e.result ? 'BTC ' + e.result : '<span style="color:var(--mut)">' + (nowEx() > Date.parse(e.close) ? 'settling…' : 'open') + '</span>';
     const mark = !isCall ? '' : e.correct == null ? '…' : e.correct ? '<span class="ok">✓ right</span>' : '<span class="bad">✗ wrong</span>';
-    const cf = e.entered ? `<small>${e.rule ? 'confluence entry' : 'guidance entry (old rule)'} ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round(e.entryConf * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
+    const cf = e.entered ? `<small>${e.rule ? 'confluence entry' : 'guidance entry (old rule)'} ${e.entered}${e.entryConf != null ? ' · conf ' + Math.round((e.entryConfCal != null ? e.entryConfCal : e.entryConf) * 100) + '% ' + (e.entryConfLabel || '') : ''}${e.rule ? ' · new rule' : ''}</small>` : '';
     const lock = e.locked ? `<small class="${e.lockCorrect == null ? '' : e.lockCorrect ? 'ok' : 'bad'}">🔒 LOCKED · ${e.locked}${e.lockCorrect == null ? '' : e.lockCorrect ? ' ✓ held' : ' ✗ flipped'}${e.lockLost ? ' (confirmation broke earlier)' : ''}${e.lockConf != null ? ' · lock conf ' + Math.round(e.lockConf * 100) + '%' : ''}</small>` : `<small style="color:var(--mut)">${e.result ? 'No lock this round' : 'No lock yet'}</small>`;
     const gd = (e.guide || []).filter(x => !x.state.startsWith('ENTER')).map(x => `<small>${hhmmss(Date.parse(x.t))} ${x.state === 'LOCK LOST' ? 'CONFIRMATION LOST' : x.state}</small>`).join('');
     return `<tr class="${isCall ? '' : 'skip'}"><td>${hhmm(Date.parse(e.close) - 15 * 60e3)}–${hhmm(Date.parse(e.close))}<small>strike ${fmtP(e.strike)}</small></td><td>${call}${cf}${lock}${gd}${e.conf ? '<small>' + Math.round(e.conf * 100) + '% conf</small>' : ''}</td><td>${res}</td><td>${mark}</td></tr>`;
