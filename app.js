@@ -442,7 +442,15 @@ function ui() {
   $('kProg').style.width = Math.min(100, Math.max(0, (1 - left / total) * 100)) + '%';
   $('kYes').textContent = m.yesAsk ? Math.round(m.yesAsk * 100) + '¢' : '—'; $('kNo').textContent = m.noAsk ? Math.round(m.noAsk * 100) + '¢' : '—';
   if (spot && m.strike) { const d = spot - m.strike; $('kDist').textContent = (d >= 0 ? '▲ ' : '▼ ') + fmt0(d) + (d >= 0 ? ' above' : ' below') + ' strike' + (relayCb && relayCb.spotSource === 'brti-proxy' ? ' · BRTI proxy ±~$10' : ''); $('kDist').style.color = d >= 0 ? '#22c55e' : '#ef4444'; }
-  const sg = Model.signal({ spot, strike: m.strike, minsLeft: left, sigma: sigmaNow() ?? K.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, pressure: pressure(30e3)?.buy ?? null });
+  // Inside the final minute, part of the 60s settlement average is already locked:
+  // average the 1s closes inside the settlement window so far.
+  let settleAvg = null;
+  if (left < 1 && left > 0) {
+    const winStart = closeMs / 1000 - 60, nowSec = nowS() / 1000, locked = [];
+    for (const c of c1s.values()) if (c.t >= winStart && c.t < nowSec && c.c) locked.push(c.c);
+    if (locked.length && locked.length >= 0.5 * Math.max(1, (1 - left) * 60)) settleAvg = locked.reduce((a, b) => a + b, 0) / locked.length;
+  }
+  const sg = Model.signal({ spot, strike: m.strike, minsLeft: left, sigma: sigmaNow() ?? K.sigma, yesAsk: m.yesAsk, noAsk: m.noAsk, settleAvg, pressure: pressure(30e3)?.buy ?? null });
   lastSig = sg;
   updateFlipBox(sg, m, left);
   if (sg.pUp != null) $('kModel').textContent = `Model: ${((sg.pUpShown ?? sg.pUp) * 100).toFixed(0)}% up · Kalshi YES ${Math.round(m.yesAsk * 100)}% (ask)`;
@@ -590,15 +598,24 @@ if (muted) $('muteBtn').textContent = '🔕 Muted';
 // ---------------- flip chance box + sparkline ----------------
 const flipHist = []; let flipRound = null;
 function updateFlipBox(sg, m, left) {
-  const o = $('fbOdds'), f = $('fbFlip'), sub = $('fbSub');
-  if (!m.strike || sg.pUp == null || sg.flipChance == null) { o.innerHTML = 'Up — / Down —'; f.textContent = 'Flip chance: —'; sub.innerHTML = '&nbsp;'; return; }
+  const o = $('fbOdds'), f = $('fbFlip'), sub = $('fbSub'), pred = $('fbPred'), box = $('flipBox');
+  if (!m.strike || sg.pUp == null || sg.flipChance == null) { o.innerHTML = 'Up — / Down —'; f.textContent = 'Flip chance: —'; pred.textContent = 'PREDICTED FINAL —'; pred.className = 'fb-pred'; box.classList.remove('danger'); sub.innerHTML = '&nbsp;'; return; }
   const up = sg.pUpShown * 100, dn = 100 - up;
   o.innerHTML = `<span class="u">Up ${up.toFixed(0)}%</span> / <span class="d">Down ${dn.toFixed(0)}%</span>`;
   const fc = sg.flipChance * 100;
-  f.textContent = 'Flip chance: ' + fc.toFixed(0) + '%';
-  f.className = 'fb-flip ' + (fc >= 35 ? 'hi' : fc <= 15 ? 'lo' : '');
+  const level = fc > 40 ? 'HIGH' : fc >= 15 ? 'MEDIUM' : 'LOW';
+  pred.innerHTML = `PREDICTED FINAL: <span class="${sg.predFinal === 'UP' ? 'u' : 'd'}">${sg.predFinal} ${(sg.predConf * 100).toFixed(0)}%</span>`;
+  pred.className = 'fb-pred ' + (sg.predFinal === 'UP' ? 'up' : 'down');
+  f.textContent = 'Flip chance: ' + fc.toFixed(0) + '% · ' + level;
+  f.className = 'fb-flip ' + (level === 'HIGH' ? 'hi' : level === 'LOW' ? 'lo' : 'med');
+  const callActive = sg.call === 'UP' || sg.call === 'DOWN';
+  const danger = callActive && fc > 40;
+  box.classList.toggle('danger', danger);
   const adj = sg.flowAdj ? (sg.flowAdj > 0 ? ' · flow favors ' : ' · flow against ') + sg.leadByPrice : '';
-  sub.textContent = `${sg.leadByPrice} leads (BTC ${sg.dist >= 0 ? 'above' : 'below'} strike) · chance ${sg.leadByPrice} loses by close${adj}`;
+  const locked = sg.settleLocked > 0 ? ` · settlement ${Math.round(sg.settleLocked * 100)}% locked` : '';
+  sub.textContent = danger
+    ? `⚠ CALL IN DANGER — ${sg.call} call but flip chance is ${fc.toFixed(0)}%${locked}`
+    : `Now ${sg.dist >= 0 ? 'ABOVE' : 'BELOW'} strike by ${fmt0(sg.dist)} (${sg.leadByPrice} leads) · chance it flips to ${sg.leadByPrice === 'UP' ? 'DOWN' : 'UP'} by close${adj}${locked}`;
   if (flipRound !== m.ticker) { flipRound = m.ticker; flipHist.length = 0; }
   if (left > 0) { const t = nowEx(); if (!flipHist.length || t - flipHist[flipHist.length - 1][0] > 4000) flipHist.push([t, fc, Date.parse(m.open), Date.parse(m.close)]); }
   drawSpark();
