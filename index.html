@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -20,7 +20,7 @@
 <main>
 <section id="signal" class="card sig wait">
   <div class="sig-main" id="sigMain">LOADING…</div>
-  <div class="flipbox" id="flipBox"><div class="fb-odds" id="fbOdds">Up — / Down —</div><div class="fb-flip" id="fbFlip">Flip chance: —</div><div class="fb-sub" id="fbSub">&nbsp;</div><canvas id="flipSpark" height="34"></canvas></div>
+  <div class="flipbox" id="flipBox"><div class="fb-pred" id="fbPred">PREDICTED FINAL —</div><div class="fb-odds" id="fbOdds">Up — / Down —</div><div class="fb-flip" id="fbFlip">Flip chance: —</div><div class="fb-sub" id="fbSub">&nbsp;</div><canvas id="flipSpark" height="34"></canvas></div>
   <div class="sig-badges"><span id="sigConf" class="badge hide"></span><span id="sigFlip" class="badge warn hide">⚠ FLIP LIKELY</span></div>
   <div class="sig-reason" id="sigReason">Connecting to live feeds…</div>
   <div class="sig-sub" id="sigSub"></div>
@@ -76,7 +76,7 @@
 
 <section class="card about">
   <b>How it works</b>
-  <p>Model: P(up) = Φ( ln(BTC ÷ strike) ÷ (σ·√T) ), where σ is recent 1‑minute BTC volatility and T is the time left (adjusted because Kalshi settles on a 60‑second average). It is shrunk 8% toward 50/50 for model risk and compared with Kalshi's ask price. <b>ENTER UP/DOWN</b> only when the model favors a side ≥60% <i>and</i> beats Kalshi's price by ≥6 points. <b>COIN FLIP</b> when the model is 45–55%, too flip‑prone to call, or disagrees with Kalshi by 25+ points (usually the model is missing something). <b>FLIP LIKELY</b> appears when the leader is under 70% or most recent trades are pushing against it.</p>
+  <p>Model: P(up) = Φ( ln(BTC ÷ strike) ÷ (σ·√T) ), where σ is recent 1‑minute BTC volatility and T is the time left (adjusted because Kalshi settles on a 60‑second average). It is shrunk 8% toward 50/50 for model risk and compared with Kalshi's ask price. <b>ENTER UP/DOWN</b> only when the model favors a side ≥60% <i>and</i> beats Kalshi's price by ≥6 points. <b>COIN FLIP</b> when the model is 45–55%, too flip‑prone to call, or disagrees with Kalshi by 25+ points (usually the model is missing something). <b>FLIP LIKELY</b> appears when the leader is under 70% or most recent trades are pushing against it. <b>Flip prediction</b> (top box) shows the predicted final side and the chance the current side flips before close, from distance to strike, time left, and volatility — inside the final minute it accounts for the part of the 60‑second settlement average that is already locked.</p>
   <p class="disc"><b>Informational only — not financial advice.</b> This site does not place trades and has no Kalshi login. Spot price is Coinbase; Kalshi settles on CF Benchmarks' BRTI, so small differences are normal. Past accuracy doesn't predict future results; prediction markets can lose money.</p>
 </section>
 
@@ -85,6 +85,6 @@
 <script src="guide.js?v=3"></script>
 <script src="confluence.js?v=5"></script>
 <script src="confl_inputs.js?v=1"></script>
-<script src="model.js?v=3"></script>
-<script src="app.js?v=39"></script>
+<script src="model.js?v=4"></script>
+<script src="app.js?v=40"></script>
 </body></html>
