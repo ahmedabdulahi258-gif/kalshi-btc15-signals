@@ -3,6 +3,9 @@
   const TH = {
     pressLive: 0.55, press1m: 0.55, press3m: 0.52, book: 0.55,   // pressure leaning thresholds (buy share for UP; sell share for DOWN)
     maxAsk: 0.85,            // don't ENTER a side whose Kalshi ask is >= 85c
+    minAsk: 0.50,            // don't ENTER a side Kalshi prices as underdog (<50c): pooled backtest
+                             // 2026-12-21 conf>=0.78 + ask>=0.50 hit 15/18=83% EV +16.7c vs 74% without;
+                             // early entries still allowed when market doesn't price side as underdog
     modelDisagree: 0.50,     // don't ENTER a side the model itself favors against (P(side) < 50%);
                              // was 0.35, which let confluence enter against the model lean and
                              // guide EXIT it the same tick (crossed strike / P(side) < 52%)
@@ -97,6 +100,8 @@
       add('edge', 'down', edgeDn, `Model ${((1 - M.pUp) * 100).toFixed(0)}% vs Kalshi ${Math.round(M.noAsk * 100)}¢`);
       if (M.yesAsk >= TH.maxAsk) guardUp = `Kalshi UP already ${Math.round(M.yesAsk * 100)}¢ (too expensive)`;
       if (M.noAsk >= TH.maxAsk) guardDn = `Kalshi DOWN already ${Math.round(M.noAsk * 100)}¢ (too expensive)`;
+      if (M.yesAsk < TH.minAsk) guardUp = `Kalshi prices UP as underdog (${Math.round(M.yesAsk * 100)}¢)`;
+      if (M.noAsk < TH.minAsk) guardDn = `Kalshi prices DOWN as underdog (${Math.round(M.noAsk * 100)}¢)`;
       if (M.pUp < TH.modelDisagree) guardUp = `model disagrees (${(M.pUp * 100).toFixed(0)}% up)`;
       if (1 - M.pUp < TH.modelDisagree) guardDn = `model disagrees (${((1 - M.pUp) * 100).toFixed(0)}% down)`;
     }
