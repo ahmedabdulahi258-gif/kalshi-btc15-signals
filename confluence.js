@@ -6,10 +6,11 @@
     modelDisagree: 0.50,     // don't ENTER a side the model itself favors against (P(side) < 50%);
                              // was 0.35, which let confluence enter against the model lean and
                              // guide EXIT it the same tick (crossed strike / P(side) < 52%)
-    minConf: 0.70,           // ENTER only on HIGH confluence. Backtest on the 60-round history
-                             // (2026-12-18 snapshot): HIGH entries 9/13 = 69%, MEDIUM 2/9 = 22%
-                             // (EV +13.5c vs -27.8c per contract at entry ask, hold-to-settlement).
-                             // Was 0.50, i.e. MEDIUM was enough to ENTER.
+    minConf: 0.78,           // ENTER only on strong confluence. Pooled backtest 2026-12-21
+                             // (51 entered rounds): conf 0.70-0.75 hit 46% EV -9.6c,
+                             // >=0.78 hit 74% EV +12.2c. Raw conf is an agreement score,
+                             // not a probability (mean 0.76 vs 59% hit); display uses
+                             // calibrated confCal = 0.5 + 0.45*(conf-0.5).
     holdMs: 5000,            // confluence must hold 5s
     zoneNearAtr: 1.0         // "nearby" zone = within 1x 1m ATR
   };
@@ -126,7 +127,8 @@
       return Math.max(0.02, Math.min(0.97, c));
     };
     const cUp = conf('up'), cDn = conf('down');
-    const label = c => c >= 0.70 ? 'HIGH' : c >= 0.50 ? 'MEDIUM' : 'LOW';
+    const cal = c => Math.max(0.02, Math.min(0.97, 0.5 + 0.45 * (c - 0.5)));
+    const label = c => c >= TH.minConf ? 'HIGH' : c >= 0.50 ? 'MEDIUM' : 'LOW';
     if (call === 'UP' && cUp < TH.minConf) call = null;
     if (call === 'DOWN' && cDn < TH.minConf) call = null;
     // reason from agreeing factors
@@ -136,7 +138,7 @@
       if ((s === 'up' ? edgeUp : edgeDn)) parts.push('model beats Kalshi price');
       return parts.slice(0, 4).join(', ');
     };
-    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
+    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
   }
 
   // ---- LOCKED confluence check (lock v2: 95%+) ----
