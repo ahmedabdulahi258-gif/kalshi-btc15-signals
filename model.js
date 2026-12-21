@@ -15,14 +15,24 @@
     return Math.max(0.6 * short + 0.4 * long, 0.00008); // floor ~0.008%/min
   }
   const fmt$ = x => '$' + Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 0 });
-  // inputs: spot, strike, minsLeft, sigma(per-min), yesAsk, noAsk (0..1), pressure(0..1 buy share, optional)
+  // inputs: spot, strike, minsLeft, sigma(per-min), yesAsk, noAsk (0..1), pressure(0..1 buy share, optional),
+  // settleAvg (optional): avg price so far inside the final-60s settlement window (locked part)
   function signal(o) {
-    const { spot, strike, minsLeft, sigma, yesAsk, noAsk, pressure } = o;
+    const { spot, strike, minsLeft, sigma, yesAsk, noAsk, pressure, settleAvg } = o;
     if (!(spot > 0) || !(strike > 0) || sigma == null) return { call: 'NO EDGE', conf: null, reason: 'Waiting for data…', pUp: null };
-    // Settlement = avg of last 60s of BRTI vs strike. Variance of that average from now:
-    // (T-1)*s^2 + 1*s^2/3  (T in minutes)  -> effective minutes:
-    const T = Math.max(minsLeft - 1, 0) + 1 / 3;
-    const z = Math.log(spot / strike) / (sigma * Math.sqrt(T));
+    // Settlement = avg of last 60s of BRTI vs strike.
+    // minsLeft>=1: Var(avg) = sigma^2*(minsLeft-2/3). Inside final minute (t=minsLeft):
+    // fraction (1-t) of the average is already locked at settleAvg; the rest is the
+    // integral of price over t minutes -> Var = sigma^2*t^3/3, mean = (1-t)*settleAvg + t*spot.
+    let T, settleExp = spot, settleLocked = 0;
+    if (minsLeft >= 1) { T = minsLeft - 2 / 3; }
+    else {
+      const t = Math.max(minsLeft, 0);
+      settleLocked = 1 - t;
+      settleExp = settleLocked * (settleAvg > 0 ? settleAvg : spot) + t * spot;
+      T = Math.max(t * t * t / 3, 1e-6);
+    }
+    const z = Math.log(settleExp / strike) / (sigma * Math.sqrt(T));
     const pUpRaw = Phi(z); // unshrunk; used for LOCKED confirmation (shrunk value tops out at 96%)
     let pUp = 0.5 + 0.92 * (pUpRaw - 0.5); // 8% shrink toward 50/50 for model risk
     pUp = Math.min(0.985, Math.max(0.015, pUp));
@@ -52,7 +62,10 @@
       pHold = Math.min(0.985, Math.max(0.015, pHold + flowAdj));
     }
     const flipChance = 1 - pHold;
-    const out = { pUpRaw, z, spot, strike, pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead, leadByPrice, flipChance, pHold, flowAdj, pUpShown: leadByPrice === 'UP' ? pHold : 1 - pHold };
+    // Predicted final outcome: current side holds unless flip is more likely than not.
+    const predFinal = flipChance > 0.5 ? (leadByPrice === 'UP' ? 'DOWN' : 'UP') : leadByPrice;
+    const predConf = Math.max(pHold, flipChance);
+    const out = { pUpRaw, z, spot, strike, pUp, eUp, eDn, dist, sigma, minsLeft, lead, pLead, flipWarn, flipRisk: 1 - pLead, leadByPrice, flipChance, pHold, flowAdj, predFinal, predConf, settleExp, settleLocked, pUpShown: leadByPrice === 'UP' ? pHold : 1 - pHold };
     const kv = v => (v * 100).toFixed(0) + '¢';
     if (kUp == null) return { ...out, call: 'NO EDGE', conf: null, reason: base + '; no Kalshi odds yet. Model says ' + (pUp * 100).toFixed(0) + '% up.' };
     if (minsLeft < 0.75) return { ...out, call: 'NO EDGE', conf: null, reason: `${base}; too close to settlement to call. Model ${(pUp * 100).toFixed(0)}% up vs Kalshi ${kv(kUp)}.` };
