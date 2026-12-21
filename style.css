@@ -44,9 +44,13 @@ td small{display:block;color:var(--mut);font-size:11px}
 .about p{margin:6px 0;color:#b6c0cf;font-size:13px}.disc{color:#fbbf24!important}
 
 .flipbox{margin:10px auto 2px;max-width:420px;background:rgba(11,15,23,.55);border:1px solid var(--line);border-radius:12px;padding:8px 10px 4px}
-.fb-odds{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums}.fb-odds .u{color:var(--g)}.fb-odds .d{color:var(--r)}
+.flipbox.danger{border-color:var(--r);box-shadow:0 0 0 1px var(--r),0 0 18px rgba(239,68,68,.35);animation:fbDanger 1.2s ease-in-out infinite}
+@keyframes fbDanger{50%{box-shadow:0 0 0 1px var(--r),0 0 4px rgba(239,68,68,.15)}}
+.fb-pred{font-size:21px;font-weight:900;letter-spacing:.02em;font-variant-numeric:tabular-nums}
+.fb-pred .u{color:var(--g)}.fb-pred .d{color:var(--r)}
+.fb-odds{font-size:16px;font-weight:800;font-variant-numeric:tabular-nums}.fb-odds .u{color:var(--g)}.fb-odds .d{color:var(--r)}
 .fb-flip{font-size:26px;font-weight:900;margin-top:2px;color:#e5e7eb;font-variant-numeric:tabular-nums}
-.fb-flip.hi{color:#fbbf24}.fb-flip.lo{color:#86efac}
+.fb-flip.hi{color:#f87171}.fb-flip.med{color:#fbbf24}.fb-flip.lo{color:#86efac}
 .fb-sub{font-size:11px;color:var(--mut)}
 #flipSpark{width:100%;height:34px;display:block;margin-top:2px}
 #zoneCv{position:absolute;inset:0;pointer-events:none;z-index:2}
