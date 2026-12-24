@@ -57,7 +57,7 @@ function effectiveBook() {
   if (bookImb != null && Date.now() - bookAt < 20000) return bookImb;
   return relayCb && relayCb.pressure ? relayCb.pressure.book : bookImb;
 }
-function drawBars() { drawOrderFlow(); drawChecklist();
+function drawBars() { drawOrderFlow(); drawChecklist(); drawPaper();
   setBar('p1', pressure(10e3)?.buy ?? null); setBar('p5', pressure(60e3)?.buy ?? null); setBar('p3', pressure(180e3)?.buy ?? null);
   const bi = effectiveBook();
   setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; }
@@ -449,6 +449,22 @@ function drawChecklist() {
   el.textContent = `Setup checklist ${fav.toUpperCase()} ${c.score}/5 · ${zn} ${mark(c.atZone)} · ${wk} ${mark(c.wick)} · close ${mark(c.closeBeyond)} · hold ${mark(c.hold)} · time ${mark(c.timeOk)}`;
   el.style.color = c.strong ? '#22c55e' : c.setup >= 3 ? '#f59e0b' : '';
 }
+function drawPaper() {
+  const el = $('paperLine'); if (!el) return;
+  const p = K && K.paper;
+  if (!p) { el.textContent = 'Paper: —'; return; }
+  const money = x => '$' + Number(x).toFixed(2);
+  const wr = p.winRate == null ? '—' : Math.round(p.winRate * 100) + '%';
+  el.textContent = `Paper balance ${money(p.balance)} · equity ${money(p.equity)} (${p.roiPct >= 0 ? '+' : ''}${p.roiPct}%) · ${p.wins}W-${p.losses}L (${wr}) · ${p.trades} trades · ${p.skips} skips`;
+  el.style.color = p.equity > p.startBalance ? '#22c55e' : p.equity < p.startBalance ? '#ef4444' : '';
+  const o = p.open, oe = $('paperOpen');
+  if (oe) oe.textContent = o ? `Open: ${o.side} ${o.contracts} @ ${Math.round(o.entryAsk * 100)}¢ (signal ${Math.round((o.signalPrice || o.entryAsk) * 100)}¢) · cost ${money(o.cost + o.entryFee)}${o.mark != null ? ' · mark ' + money(o.mark) : ''} · TP 92¢ / settle` : 'Open: none — waiting for next ENTER';
+  const te = $('paperTrades');
+  if (te) te.textContent = (p.lastTrades && p.lastTrades.length)
+    ? 'Last: ' + p.lastTrades.slice(0, 5).map(t => `${t.side} ${Math.round(t.entryAsk * 100)}¢→${t.reason === 'settle' ? t.result : Math.round(t.exitPrice * 100) + '¢ ' + t.reason} ${t.pnl >= 0 ? '+' : ''}$${Number(t.pnl).toFixed(2)}`).join(' · ')
+    : 'Last: no closed trades yet';
+}
+
 function setBar(pre, p) {
   const b = p == null ? 50 : p * 100; $(pre + 'b').style.width = b + '%'; $(pre + 's').style.width = (100 - b) + '%';
   $(pre + 'bt').textContent = p == null ? '' : 'BUY ' + b.toFixed(0) + '%'; $(pre + 'st').textContent = p == null ? '' : 'SELL ' + (100 - b).toFixed(0) + '%';
