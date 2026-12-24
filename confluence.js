@@ -14,6 +14,8 @@
                              // >=0.78 hit 74% EV +12.2c. Raw conf is an agreement score,
                              // not a probability (mean 0.76 vs 59% hit); display uses
                              // calibrated confCal = 0.5 + 0.45*(conf-0.5).
+    ofVetoShare: 0.38, ofDownShare: 0.42,   // order flow $ veto/downgrade (2026-12-24)
+    ofMinUsd1m: 25000, ofMinUsd3m: 50000,
     holdMs: 5000,            // confluence must hold 5s
     zoneNearAtr: 1.0         // "nearby" zone = within 1x 1m ATR
   };
@@ -90,6 +92,26 @@
       add('pressure', 'up', !!u, `${label} ${Math.round(v * 100)}% buy`);
       add('pressure', 'down', !!d, `${label} ${Math.round((1 - v) * 100)}% sell`);
     }
+    // ---- 3b. order flow: aggressive taker $ buy vs $ sell (1m + 3m) ----
+    const OF = o.of || {}, of1 = OF.m1 || {}, of3 = OF.m3 || {};
+    const ofShare = w => { const t = (w.buyUsd || 0) + (w.sellUsd || 0); return [t > 0 ? w.buyUsd / t : null, t]; };
+    const [of1Share, of1Tot] = ofShare(of1), [of3Share, of3Tot] = ofShare(of3);
+    for (const [w, share, label] of [[of1, of1Share, 'Order flow 1 MIN'], [of3, of3Share, 'Order flow 3 MIN']]) {
+      if (share == null) continue;
+      add('pressure', 'up', share >= 0.55, `${label} $${Math.round((w.buyUsd || 0) / 1000)}k buy vs $${Math.round((w.sellUsd || 0) / 1000)}k sell`);
+      add('pressure', 'down', (1 - share) >= 0.55, `${label} $${Math.round((w.sellUsd || 0) / 1000)}k sell vs $${Math.round((w.buyUsd || 0) / 1000)}k buy`);
+    }
+    const ofSideShare = s => { const v = []; if (of1Share != null) v.push(s === 'up' ? of1Share : 1 - of1Share); if (of3Share != null) v.push(s === 'up' ? of3Share : 1 - of3Share); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    const ofGuard = s => {
+      const s1 = of1Share == null ? null : (s === 'up' ? of1Share : 1 - of1Share);
+      const s3 = of3Share == null ? null : (s === 'up' ? of3Share : 1 - of3Share);
+      if (s1 != null && s3 != null && s1 <= TH.ofVetoShare && s3 <= TH.ofVetoShare && of1Tot >= TH.ofMinUsd1m && of3Tot >= TH.ofMinUsd3m) {
+        const opp = s === 'up' ? 'sell' : 'buy';
+        return `order flow against ${s.toUpperCase()}: ${opp} $ dominating (1m ${Math.round((1 - s1) * 100)}% / 3m ${Math.round((1 - s3) * 100)}% ${opp})`;
+      }
+      return null;
+    };
+    const ofDowngrade = s => { const s1 = of1Share == null ? null : (s === 'up' ? of1Share : 1 - of1Share); return !!(s1 != null && s1 <= TH.ofDownShare && of1Tot >= TH.ofMinUsd1m); };
     // ---- 4. edge ----
     const M = o.model || {};
     let edgeUp = false, edgeDn = false, guardUp = null, guardDn = null;
@@ -112,9 +134,9 @@
       const zoneOk = f.zones[s].some(x => x.ok);
       const zoneBlocked = s === 'up' ? zoneBlockUp : zoneBlockDn;
       const eOk = s === 'up' ? edgeUp : edgeDn;
-      const guard = s === 'up' ? guardUp : guardDn;
+      const guard = (s === 'up' ? guardUp : guardDn) || ofGuard(s);
       const pass = chartOk && pressOk && (zoneOk || eOk) && !zoneBlocked && !guard;
-      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, pass };
+      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, ofShare: ofSideShare(s), ofDowngrade: ofDowngrade(s), pass };
     };
     const up = side('up'), dn = side('down');
     let call = null;
@@ -127,8 +149,11 @@
       const zItems = f.zones[s]; const zoneShare = r.zoneBlocked ? 0 : (zItems.some(x => x.ok) ? 1 : 0.35);
       let edgeShare = 0.35;
       if (M.pUp != null && M.yesAsk != null) { const e = s === 'up' ? M.pUp - M.yesAsk : (1 - M.pUp) - M.noAsk; edgeShare = Math.max(0, Math.min(1, 0.5 + e * 4)); }
-      let c = 0.35 * chartShare + 0.30 * pShare + 0.15 * zoneShare + 0.20 * edgeShare;
+      const ofs = ofSideShare(s);
+      const flowShare = ofs == null ? 0.5 : Math.max(0, Math.min(1, 0.5 + (ofs - 0.5) * 2));
+      let c = 0.35 * chartShare + 0.20 * pShare + 0.10 * flowShare + 0.15 * zoneShare + 0.20 * edgeShare;
       if (r.guard) c = Math.min(c, 0.45);
+      else if (ofDowngrade(s)) c = Math.min(c, 0.74);
       return Math.max(0.02, Math.min(0.97, c));
     };
     const cUp = conf('up'), cDn = conf('down');
@@ -143,7 +168,7 @@
       if ((s === 'up' ? edgeUp : edgeDn)) parts.push('model beats Kalshi price');
       return parts.slice(0, 4).join(', ');
     };
-    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
+    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, orderFlow: { m1Share: of1Share, m3Share: of3Share, m1Usd: of1Tot, m3Usd: of3Tot }, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
   }
 
   // ---- LOCKED confluence check (lock v2: 95%+) ----
