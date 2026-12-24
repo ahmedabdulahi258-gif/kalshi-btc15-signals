@@ -17,7 +17,15 @@
     ofVetoShare: 0.38, ofDownShare: 0.42,   // order flow $ veto/downgrade (2026-12-24)
     ofMinUsd1m: 25000, ofMinUsd3m: 50000,
     holdMs: 5000,            // confluence must hold 5s
-    zoneNearAtr: 1.0         // "nearby" zone = within 1x 1m ATR
+    zoneNearAtr: 1.0,        // "nearby" zone = within 1x 1m ATR
+    // Trade-setup checklist (2026-12-24, user screenshot): zone touch ->
+    // wick rejection -> close beyond zone -> next candle holds -> time.
+    // 1m candles. Confirmation only, NOT a hard gate (early calls stay);
+    // full setup boosts zone share, fresh FULL opposite setup vetoes,
+    // 3/4 opposite downgrades (cap 0.74). "Sufficient time" = >=45s
+    // left, never a first-minutes block.
+    ckLookback: 5, ckWickRatio: 0.35, ckWickAtr: 0.15,
+    ckHoldTolAtr: 0.10, ckMinMinsLeft: 0.75
   };
   const ema = (arr, n) => { if (arr.length < n) return null; const k = 2 / (n + 1); let e = arr.slice(0, n).reduce((a, b) => a + b, 0) / n; const out = [e]; for (let i = n; i < arr.length; i++) { e = arr[i] * k + e * (1 - k); out.push(e); } return out; };
   // inputs:
@@ -81,6 +89,51 @@
       const lo = Math.min(...c1.slice(-3).map(x => x.l), ...c5.slice(-12).map(x => x.l));
       if (lo <= zd.top && spot > zd.top && spot > lo + A * 0.3) add('zones', 'up', true, 'Bounced off demand');
     }
+
+    // ---- 2b. trade-setup checklist (zone -> wick -> close -> hold -> time) ----
+    const nowSec = o.nowMs ? o.nowMs / 1000 : null;
+    const closed = c1.filter(b => nowSec == null || b.t + 60 <= nowSec + 1);
+    const forming = c1.length && (!closed.length || closed[closed.length - 1] !== c1[c1.length - 1]) ? c1[c1.length - 1] : null;
+    const timeOk = o.minsLeft == null || o.minsLeft >= TH.ckMinMinsLeft;
+    const checklist = s => {
+      const z = s === 'down' ? zs : zd;
+      const items = { atZone: false, wick: false, closeBeyond: false, hold: false, timeOk };
+      if (!z || !spot || !closed.length) return { ...items, score: Object.values(items).filter(Boolean).length, setup: 0, strong: false, zone: z || null };
+      const edge = s === 'down' ? z.bot : z.top;
+      let idx = null;
+      for (let i = closed.length - 1; i > Math.max(-1, closed.length - 1 - TH.ckLookback); i--) {
+        const b = closed[i];
+        if (s === 'down' ? b.h >= edge : b.l <= edge) { idx = i; break; }
+      }
+      if (idx == null) return { ...items, score: Object.values(items).filter(Boolean).length, setup: 0, strong: false, zone: z };
+      items.atZone = true;
+      const b = closed[idx], rng = b.h - b.l;
+      const wick = s === 'down' ? b.h - Math.max(b.o, b.c) : Math.min(b.o, b.c) - b.l;
+      items.wick = !!(rng > 0 && wick >= TH.ckWickRatio * rng && wick >= TH.ckWickAtr * A);
+      let closeIdx = null;
+      for (let i = idx; i < closed.length; i++) { if (s === 'down' ? closed[i].c < edge : closed[i].c > edge) { closeIdx = i; break; } }
+      items.closeBeyond = closeIdx != null;
+      if (closeIdx != null) {
+        const nxt = closeIdx + 1 < closed.length ? closed[closeIdx + 1] : forming;
+        const tol = TH.ckHoldTolAtr * A;
+        if (nxt) items.hold = !!(s === 'down' ? (nxt.h <= edge + tol && spot < edge) : (nxt.l >= edge - tol && spot > edge));
+      }
+      const setup = ['atZone', 'wick', 'closeBeyond', 'hold'].filter(k => items[k]).length;
+      return { ...items, score: setup + (timeOk ? 1 : 0), setup, strong: setup === 4 && timeOk, zone: z };
+    };
+    const ck = { up: checklist('up'), down: checklist('down') };
+    for (const s of ['up', 'down']) {
+      const c = ck[s];
+      if (c.setup >= 2) {
+        const mark = ok => ok ? '✓' : '✗';
+        add('zones', s, c.strong, `Setup checklist ${s.toUpperCase()} ${c.score}/5: ${s === 'down' ? 'supply' : 'demand'} ${mark(c.atZone)} ${s === 'down' ? 'upper' : 'lower'} wick ${mark(c.wick)} close ${mark(c.closeBeyond)} hold ${mark(c.hold)} time ${mark(c.timeOk)}`);
+      }
+    }
+    const ckGuard = s => {
+      const opp = ck[s === 'up' ? 'down' : 'up'];
+      return opp.strong && ck[s].setup <= 1 ? `checklist against ${s.toUpperCase()}: fresh ${s === 'up' ? 'supply rejection' : 'demand bounce'} setup confirmed (wick+close+hold)` : null;
+    };
+    const ckDowngrade = s => { const opp = ck[s === 'up' ? 'down' : 'up']; return !!(opp.setup >= 3 && opp.timeOk && ck[s].setup <= 1); };
     // ---- 3. pressure ----
     const P = o.p || {};
     const chk = (v, thr, side) => v == null ? null : (side === 'up' ? v >= thr : (1 - v) >= thr);
@@ -134,9 +187,9 @@
       const zoneOk = f.zones[s].some(x => x.ok);
       const zoneBlocked = s === 'up' ? zoneBlockUp : zoneBlockDn;
       const eOk = s === 'up' ? edgeUp : edgeDn;
-      const guard = (s === 'up' ? guardUp : guardDn) || ofGuard(s);
+      const guard = (s === 'up' ? guardUp : guardDn) || ofGuard(s) || ckGuard(s);
       const pass = chartOk && pressOk && (zoneOk || eOk) && !zoneBlocked && !guard;
-      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, ofShare: ofSideShare(s), ofDowngrade: ofDowngrade(s), pass };
+      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, ofShare: ofSideShare(s), ofDowngrade: ofDowngrade(s), ckScore: ck[s].score, ckStrong: ck[s].strong, ckDowngrade: ckDowngrade(s), pass };
     };
     const up = side('up'), dn = side('down');
     let call = null;
@@ -146,14 +199,14 @@
       const r = s === 'up' ? up : dn;
       const chartShare = (s === 'up' ? chartUp : chartDn) / 4;            // 4 chart checks
       const pShare = pCnt ? (s === 'up' ? pUpN : pDnN) / pCnt : 0;
-      const zItems = f.zones[s]; const zoneShare = r.zoneBlocked ? 0 : (zItems.some(x => x.ok) ? 1 : 0.35);
+      const zItems = f.zones[s]; const ckShare = ck[s].strong ? 1 : ck[s].setup >= 3 ? 0.85 : ck[s].setup >= 2 ? 0.6 : null; const zoneShare = r.zoneBlocked ? 0 : Math.max(zItems.some(x => x.ok && !x.text.startsWith('Setup checklist')) ? 1 : 0.35, ckShare ?? 0);
       let edgeShare = 0.35;
       if (M.pUp != null && M.yesAsk != null) { const e = s === 'up' ? M.pUp - M.yesAsk : (1 - M.pUp) - M.noAsk; edgeShare = Math.max(0, Math.min(1, 0.5 + e * 4)); }
       const ofs = ofSideShare(s);
       const flowShare = ofs == null ? 0.5 : Math.max(0, Math.min(1, 0.5 + (ofs - 0.5) * 2));
       let c = 0.35 * chartShare + 0.20 * pShare + 0.10 * flowShare + 0.15 * zoneShare + 0.20 * edgeShare;
       if (r.guard) c = Math.min(c, 0.45);
-      else if (ofDowngrade(s)) c = Math.min(c, 0.74);
+      else if (ofDowngrade(s) || ckDowngrade(s)) c = Math.min(c, 0.74);
       return Math.max(0.02, Math.min(0.97, c));
     };
     const cUp = conf('up'), cDn = conf('down');
@@ -168,7 +221,7 @@
       if ((s === 'up' ? edgeUp : edgeDn)) parts.push('model beats Kalshi price');
       return parts.slice(0, 4).join(', ');
     };
-    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, orderFlow: { m1Share: of1Share, m3Share: of3Share, m1Usd: of1Tot, m3Usd: of3Tot }, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
+    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, checklist: ck, orderFlow: { m1Share: of1Share, m3Share: of3Share, m1Usd: of1Tot, m3Usd: of3Tot }, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
   }
 
   // ---- LOCKED confluence check (lock v2: 95%+) ----
