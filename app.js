@@ -57,7 +57,7 @@ function effectiveBook() {
   if (bookImb != null && Date.now() - bookAt < 20000) return bookImb;
   return relayCb && relayCb.pressure ? relayCb.pressure.book : bookImb;
 }
-function drawBars() { drawOrderFlow(); drawChecklist(); drawPaper();
+function drawBars() { drawOrderFlow(); drawChecklist(); drawYtFilters(); drawPaper();
   setBar('p1', pressure(10e3)?.buy ?? null); setBar('p5', pressure(60e3)?.buy ?? null); setBar('p3', pressure(180e3)?.buy ?? null);
   const bi = effectiveBook();
   setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; }
@@ -449,6 +449,15 @@ function drawChecklist() {
   el.textContent = `Setup checklist ${fav.toUpperCase()} ${c.score}/5 · ${zn} ${mark(c.atZone)} · ${wk} ${mark(c.wick)} · close ${mark(c.closeBeyond)} · hold ${mark(c.hold)} · time ${mark(c.timeOk)}`;
   el.style.color = c.strong ? '#22c55e' : c.setup >= 3 ? '#f59e0b' : '';
 }
+function drawYtFilters() {
+  const el = $('ytLine'); if (!el) return;
+  const cf = lastCf || (K && K.confluence);
+  if (!cf || (cf.rsi == null && cf.vwap == null)) { el.textContent = 'RSI/VWAP: —'; return; }
+  const div = cf.divergence && cf.divergence.bear ? 'bearish RSI divergence' : cf.divergence && cf.divergence.bull ? 'bullish RSI divergence' : 'no divergence';
+  const vw = cf.vwap != null ? `60m VWAP $${Math.round(cf.vwap).toLocaleString()} (spot ${cf.vwapDistAtr >= 0 ? '+' : ''}${cf.vwapDistAtr != null ? cf.vwapDistAtr.toFixed(1) : '—'} ATR)` : 'VWAP —';
+  el.textContent = `RSI ${cf.rsi != null ? Math.round(cf.rsi) : '—'} · ${div} · ${vw}`;
+  el.style.color = (cf.divergence && (cf.divergence.bear || cf.divergence.bull)) ? '#f59e0b' : '';
+}
 function drawPaper() {
   const el = $('paperLine'); if (!el) return;
   const p = K && K.paper;
@@ -550,7 +559,7 @@ function clientLock(m, sg) {
 function clientConfluence(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
-  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), minsLeft: (Date.parse(m.close) - nowEx()) / 60e3, nowMs: nowEx(), of: { m1: orderFlow(60e3), m3: orderFlow(180e3) }, zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
+  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), minsLeft: (Date.parse(m.close) - nowEx()) / 60e3, nowMs: nowEx(), of: { m1: orderFlow(60e3), m3: orderFlow(180e3) }, vwap: relayCb && relayCb.vwap60 ? relayCb.vwap60 : null, zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
 }
 // ---------------- guidance rendering ----------------
 const GG = Guide.create();
