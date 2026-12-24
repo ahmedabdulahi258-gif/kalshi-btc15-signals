@@ -57,7 +57,7 @@ function effectiveBook() {
   if (bookImb != null && Date.now() - bookAt < 20000) return bookImb;
   return relayCb && relayCb.pressure ? relayCb.pressure.book : bookImb;
 }
-function drawBars() { drawOrderFlow();
+function drawBars() { drawOrderFlow(); drawChecklist();
   setBar('p1', pressure(10e3)?.buy ?? null); setBar('p5', pressure(60e3)?.buy ?? null); setBar('p3', pressure(180e3)?.buy ?? null);
   const bi = effectiveBook();
   setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; }
@@ -436,6 +436,19 @@ function drawOrderFlow() {
   const imb = o1 ? o1.imb : o3.imb;
   el.style.color = imb > 0.1 ? '#22c55e' : imb < -0.1 ? '#ef4444' : '';
 }
+
+function drawChecklist() {
+  const el = $('ckLine'); if (!el) return;
+  const cf = lastCf || (K && K.confluence);
+  const ck = cf && cf.checklist;
+  if (!ck) { el.textContent = 'Setup checklist: —'; return; }
+  const fav = ck.up.score >= ck.down.score ? 'up' : 'down';
+  const c = ck[fav];
+  const mark = ok => ok ? '✓' : '✗';
+  const zn = fav === 'down' ? 'supply' : 'demand', wk = fav === 'down' ? 'upper wick' : 'lower wick';
+  el.textContent = `Setup checklist ${fav.toUpperCase()} ${c.score}/5 · ${zn} ${mark(c.atZone)} · ${wk} ${mark(c.wick)} · close ${mark(c.closeBeyond)} · hold ${mark(c.hold)} · time ${mark(c.timeOk)}`;
+  el.style.color = c.strong ? '#22c55e' : c.setup >= 3 ? '#f59e0b' : '';
+}
 function setBar(pre, p) {
   const b = p == null ? 50 : p * 100; $(pre + 'b').style.width = b + '%'; $(pre + 's').style.width = (100 - b) + '%';
   $(pre + 'bt').textContent = p == null ? '' : 'BUY ' + b.toFixed(0) + '%'; $(pre + 'st').textContent = p == null ? '' : 'SELL ' + (100 - b).toFixed(0) + '%';
@@ -521,7 +534,7 @@ function clientLock(m, sg) {
 function clientConfluence(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
-  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), of: { m1: orderFlow(60e3), m3: orderFlow(180e3) }, zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
+  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), minsLeft: (Date.parse(m.close) - nowEx()) / 60e3, nowMs: nowEx(), of: { m1: orderFlow(60e3), m3: orderFlow(180e3) }, zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
 }
 // ---------------- guidance rendering ----------------
 const GG = Guide.create();
