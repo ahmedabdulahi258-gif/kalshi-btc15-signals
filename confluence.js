@@ -25,9 +25,22 @@
     // 3/4 opposite downgrades (cap 0.74). "Sufficient time" = >=45s
     // left, never a first-minutes block.
     ckLookback: 5, ckWickRatio: 0.35, ckWickAtr: 0.15,
-    ckHoldTolAtr: 0.10, ckMinMinsLeft: 0.75
+    ckHoldTolAtr: 0.10, ckMinMinsLeft: 0.75,
+    // YouTube-research filters (2026-12-24): RSI divergence exhaustion
+    // (first RSI peak outside 70/30, second inside) + rolling-60m VWAP
+    // location (relay passes o.vwap; session VWAP goes stale in 24/7
+    // crypto). Downgrade-only (cap 0.74), never hard veto/timing ban.
+    rsiPeriod: 14, rsiLookback: 25, rsiFreshBars: 6, vwapDownAtr: 0.5
   };
   const ema = (arr, n) => { if (arr.length < n) return null; const k = 2 / (n + 1); let e = arr.slice(0, n).reduce((a, b) => a + b, 0) / n; const out = [e]; for (let i = n; i < arr.length; i++) { e = arr[i] * k + e * (1 - k); out.push(e); } return out; };
+  const rsiSeries = (closes, n = 14) => { const out = new Array(closes.length).fill(null); if (closes.length <= n) return out;
+    let gain = 0, loss = 0;
+    for (let i = 1; i <= n; i++) { const d = closes[i] - closes[i - 1]; gain += Math.max(d, 0); loss += Math.max(-d, 0); }
+    gain /= n; loss /= n; out[n] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+    for (let i = n + 1; i < closes.length; i++) { const d = closes[i] - closes[i - 1];
+      gain = (gain * (n - 1) + Math.max(d, 0)) / n; loss = (loss * (n - 1) + Math.max(-d, 0)) / n;
+      out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss); }
+    return out; };
   // inputs:
   //  c1: 1m bars [{t,o,h,l,c}] oldest->newest (closed + current), c5: 5s bars
   //  strike, spot, atr1m
@@ -134,6 +147,39 @@
       return opp.strong && ck[s].setup <= 1 ? `checklist against ${s.toUpperCase()}: fresh ${s === 'up' ? 'supply rejection' : 'demand bounce'} setup confirmed (wick+close+hold)` : null;
     };
     const ckDowngrade = s => { const opp = ck[s === 'up' ? 'down' : 'up']; return !!(opp.setup >= 3 && opp.timeOk && ck[s].setup <= 1); };
+    // ---- 2c. RSI divergence (momentum exhaustion) + VWAP location ----
+    const rsi = rsiSeries(closes, TH.rsiPeriod);
+    const rsiNow = closed.length && closed.length <= rsi.length ? rsi[closed.length - 1] : null;
+    const div = { bear: false, bull: false };
+    const pivots = (key, wantMax) => { const n = closed.length, lo = Math.max(2, n - TH.rsiLookback), out = [];
+      for (let i = lo; i < n - 2; i++) { const v = closed[i][key];
+        const nb = [closed[i - 2][key], closed[i - 1][key], closed[i + 1][key], closed[i + 2][key]];
+        if ((wantMax ? nb.every(x => v >= x) : nb.every(x => v <= x)) && rsi[i] != null) out.push(i); }
+      return out; };
+    if (closed.length >= TH.rsiPeriod + 8) {
+      const ph = pivots('h', true);
+      if (ph.length >= 2) { const i1 = ph[ph.length - 2], i2 = ph[ph.length - 1];
+        if (i2 - i1 >= 3 && closed.length - 1 - i2 <= TH.rsiFreshBars && closed[i2].h > closed[i1].h && rsi[i1] > 70 && rsi[i2] < rsi[i1] && rsi[i2] < 70) div.bear = true; }
+      const pl = pivots('l', false);
+      if (pl.length >= 2) { const i1 = pl[pl.length - 2], i2 = pl[pl.length - 1];
+        if (i2 - i1 >= 3 && closed.length - 1 - i2 <= TH.rsiFreshBars && closed[i2].l < closed[i1].l && rsi[i1] < 30 && rsi[i2] > rsi[i1] && rsi[i2] > 30) div.bull = true; }
+    }
+    if (div.bear) { add('chart', 'up', false, 'Bearish RSI divergence (momentum exhaustion)'); add('chart', 'down', true, 'Bearish RSI divergence (momentum exhaustion)'); }
+    if (div.bull) { add('chart', 'down', false, 'Bullish RSI divergence (momentum exhaustion)'); add('chart', 'up', true, 'Bullish RSI divergence (momentum exhaustion)'); }
+    const vwap = o.vwap || null;
+    const vwapDistAtr = vwap && spot && A ? (spot - vwap) / A : null;
+    if (vwapDistAtr != null) { const sideTxt = vwapDistAtr >= 0 ? 'above' : 'below';
+      const txt = `Spot ${sideTxt} 60m VWAP (${vwapDistAtr >= 0 ? '+' : ''}${vwapDistAtr.toFixed(1)} ATR)`;
+      add('chart', 'up', vwapDistAtr >= 0, txt); add('chart', 'down', vwapDistAtr <= 0, txt); }
+    const ytDowngrade = s => {
+      if (s === 'up' && div.bear) return true;
+      if (s === 'down' && div.bull) return true;
+      if (vwapDistAtr != null) {
+        if (s === 'up' && vwapDistAtr < -TH.vwapDownAtr) return true;
+        if (s === 'down' && vwapDistAtr > TH.vwapDownAtr) return true;
+      }
+      return false;
+    };
     // ---- 3. pressure ----
     const P = o.p || {};
     const chk = (v, thr, side) => v == null ? null : (side === 'up' ? v >= thr : (1 - v) >= thr);
@@ -189,7 +235,7 @@
       const eOk = s === 'up' ? edgeUp : edgeDn;
       const guard = (s === 'up' ? guardUp : guardDn) || ofGuard(s) || ckGuard(s);
       const pass = chartOk && pressOk && (zoneOk || eOk) && !zoneBlocked && !guard;
-      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, ofShare: ofSideShare(s), ofDowngrade: ofDowngrade(s), ckScore: ck[s].score, ckStrong: ck[s].strong, ckDowngrade: ckDowngrade(s), pass };
+      return { chartOk, pressOk, zoneOk, zoneBlocked, edgeOk: eOk, guard, ofShare: ofSideShare(s), ofDowngrade: ofDowngrade(s), ckScore: ck[s].score, ckStrong: ck[s].strong, ckDowngrade: ckDowngrade(s), ytDowngrade: ytDowngrade(s), pass };
     };
     const up = side('up'), dn = side('down');
     let call = null;
@@ -206,7 +252,7 @@
       const flowShare = ofs == null ? 0.5 : Math.max(0, Math.min(1, 0.5 + (ofs - 0.5) * 2));
       let c = 0.35 * chartShare + 0.20 * pShare + 0.10 * flowShare + 0.15 * zoneShare + 0.20 * edgeShare;
       if (r.guard) c = Math.min(c, 0.45);
-      else if (ofDowngrade(s) || ckDowngrade(s)) c = Math.min(c, 0.74);
+      else if (ofDowngrade(s) || ckDowngrade(s) || ytDowngrade(s)) c = Math.min(c, 0.74);
       return Math.max(0.02, Math.min(0.97, c));
     };
     const cUp = conf('up'), cDn = conf('down');
@@ -221,7 +267,7 @@
       if ((s === 'up' ? edgeUp : edgeDn)) parts.push('model beats Kalshi price');
       return parts.slice(0, 4).join(', ');
     };
-    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, checklist: ck, orderFlow: { m1Share: of1Share, m3Share: of3Share, m1Usd: of1Tot, m3Usd: of3Tot }, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
+    return { call, up, dn, factors: f, confUp: cUp, confDn: cDn, checklist: ck, rsi: rsiNow, divergence: div, vwap, vwapDistAtr, orderFlow: { m1Share: of1Share, m3Share: of3Share, m1Usd: of1Tot, m3Usd: of3Tot }, confUpCal: cal(cUp), confDnCal: cal(cDn), labelUp: label(cUp), labelDn: label(cDn), reasonUp: reasonFor('up'), reasonDn: reasonFor('down') };
   }
 
   // ---- LOCKED confluence check (lock v2: 95%+) ----
