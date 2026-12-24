@@ -10,7 +10,7 @@ const hhmmss = ms => { const d = new Date(ms); return (d.getHours() % 12 || 12) 
 
 // ---------------- data stores ----------------
 const c1s = new Map(), c5 = new Map(), c1 = new Map(); // bucketStartSec -> candle (1s/5s/1m)
-const flow = [];                                  // [tMs, buyVol, sellVol] last 5 min
+const flow = [];                                  // [tMs, buyVol, sellVol, buyUsd, sellUsd] last 5 min
 const seen = new Set(); let earliestFlowT = Infinity, lastTradeT = 0, spot = null, lastPx = null;
 let dirty = true, wsLast = 0, wsState = 'connecting', bookAt = 0;
 let relayCb = null, relayCbAt = 0, relaySpotAt = 0; // relay fallback (chart/pressure/spot) when Coinbase WS is dead
@@ -40,7 +40,7 @@ function ingest(id, tMs, px, sz, makerSide, isLive) {
   if (id != null) { if (seen.has(id)) return; seen.add(id); if (seen.size > 40000) { let n = 0; for (const x of seen) { seen.delete(x); if (++n > 10000) break; } } }
   const takerBuy = makerSide === 'sell';           // maker 'sell' => aggressive buyer
   applyTrade(c1s, 1, tMs, px, sz, takerBuy); applyTrade(c5, 5, tMs, px, sz, takerBuy); applyTrade(c1, 60, tMs, px, sz, takerBuy);
-  flow.push([tMs, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
+  flow.push([tMs, takerBuy ? sz : 0, takerBuy ? 0 : sz, takerBuy ? px * sz : 0, takerBuy ? 0 : px * sz]);
   tape.push([tMs, px, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   if (isLive) scheduleBars();
   if (tMs < earliestFlowT) earliestFlowT = tMs;
@@ -57,7 +57,7 @@ function effectiveBook() {
   if (bookImb != null && Date.now() - bookAt < 20000) return bookImb;
   return relayCb && relayCb.pressure ? relayCb.pressure.book : bookImb;
 }
-function drawBars() {
+function drawBars() { drawOrderFlow();
   setBar('p1', pressure(10e3)?.buy ?? null); setBar('p5', pressure(60e3)?.buy ?? null); setBar('p3', pressure(180e3)?.buy ?? null);
   const bi = effectiveBook();
   setBar('po', bi); if (bi != null) { $('pobt').textContent = 'BIDS ' + (bi * 100).toFixed(0) + '%'; $('post').textContent = 'ASKS ' + ((1 - bi) * 100).toFixed(0) + '%'; }
@@ -418,6 +418,24 @@ function pressure(ms) {
   }
   return b + s > 0 ? { buy: b / (b + s), vol: b + s } : null;
 }
+function orderFlow(ms) {
+  const cut = Date.now() - ms; let b = 0, s = 0;
+  for (const f of flow) if (f[0] >= cut) { b += f[3] || 0; s += f[4] || 0; }
+  if (b + s > 0 && Date.now() - lastTradeT < 20000) return { buyUsd: Math.round(b), sellUsd: Math.round(s), share: b / (b + s), imb: (b - s) / (b + s) };
+  const ro = relayCb && relayCb.orderFlow;
+  if (ro && Date.now() - relayCbAt < 45000) { const v = ms <= 60000 ? ro.m1 : ro.m3; if (v && (v.buyUsd + v.sellUsd) > 0) return v; }
+  return b + s > 0 ? { buyUsd: Math.round(b), sellUsd: Math.round(s), share: b / (b + s), imb: (b - s) / (b + s) } : null;
+}
+const fmtK = x => '$' + Math.round(x / 1000) + 'k';
+function drawOrderFlow() {
+  const el = $('ofLine'); if (!el) return;
+  const o1 = orderFlow(60e3), o3 = orderFlow(180e3);
+  if (!o1 && !o3) { el.textContent = 'Order flow: —'; return; }
+  const part = (o, label) => o ? `${label} ${fmtK(o.buyUsd)} buy vs ${fmtK(o.sellUsd)} sell (${Math.round(o.share * 100)}% buy)` : '';
+  el.textContent = 'Order flow $ · ' + [part(o1, '1m'), part(o3, '3m')].filter(Boolean).join(' · ');
+  const imb = o1 ? o1.imb : o3.imb;
+  el.style.color = imb > 0.1 ? '#22c55e' : imb < -0.1 ? '#ef4444' : '';
+}
 function setBar(pre, p) {
   const b = p == null ? 50 : p * 100; $(pre + 'b').style.width = b + '%'; $(pre + 's').style.width = (100 - b) + '%';
   $(pre + 'bt').textContent = p == null ? '' : 'BUY ' + b.toFixed(0) + '%'; $(pre + 'st').textContent = p == null ? '' : 'SELL ' + (100 - b).toFixed(0) + '%';
@@ -503,7 +521,7 @@ function clientLock(m, sg) {
 function clientConfluence(m, sg) {
   const c1b = bars1m(); if (c1b.length < 25 || !m.strike || spot == null) return null;
   const z = ConfInputs.zones1m(c1b, spot);
-  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
+  return Confluence.evaluate({ c1: c1b, c5: bars5s(), strike: m.strike, spot, atr1m: z.atr, p: pressObjC(), of: { m1: orderFlow(60e3), m3: orderFlow(180e3) }, zones: { demand: z.demand, supply: z.supply }, model: { pUp: sg.pUp, yesAsk: m.yesAsk, noAsk: m.noAsk } });
 }
 // ---------------- guidance rendering ----------------
 const GG = Guide.create();
