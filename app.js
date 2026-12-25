@@ -458,22 +458,24 @@ function drawYtFilters() {
   el.textContent = `RSI ${cf.rsi != null ? Math.round(cf.rsi) : '—'} · ${div} · ${vw}`;
   el.style.color = (cf.divergence && (cf.divergence.bear || cf.divergence.bull)) ? '#f59e0b' : '';
 }
-function drawPaper() {
-  const el = $('paperLine'); if (!el) return;
-  const p = K && K.paper;
-  if (!p) { el.textContent = 'Paper: —'; return; }
+function drawPaperAcct(pre, p, label) {
+  const el = $(pre + 'Line'); if (!el) return;
+  if (!p) { el.textContent = label + ': —'; return; }
   const money = x => '$' + Number(x).toFixed(2);
   const wr = p.winRate == null ? '—' : Math.round(p.winRate * 100) + '%';
-  el.textContent = `Paper balance ${money(p.balance)} · equity ${money(p.equity)} (${p.roiPct >= 0 ? '+' : ''}${p.roiPct}%) · ${p.wins}W-${p.losses}L (${wr}) · ${p.trades} trades · ${p.skips} skips`;
+  el.textContent = `${label} balance ${money(p.balance)} · equity ${money(p.equity)} (${p.roiPct >= 0 ? '+' : ''}${p.roiPct}%) · ${p.wins}W-${p.losses}L (${wr}) · ${p.trades} trades · ${p.skips} skips`;
   el.style.color = p.equity > p.startBalance ? '#22c55e' : p.equity < p.startBalance ? '#ef4444' : '';
-  const o = p.open, oe = $('paperOpen');
-  if (oe) oe.textContent = o ? `Open: ${o.side} ${o.contracts} @ ${Math.round(o.entryAsk * 100)}¢ (signal ${Math.round((o.signalPrice || o.entryAsk) * 100)}¢) · cost ${money(o.cost + o.entryFee)}${o.mark != null ? ' · mark ' + money(o.mark) : ''} · TP 92¢ / settle` : 'Open: none — waiting for next ENTER';
-  const te = $('paperTrades');
+  const o = p.open, oe = $(pre + 'Open');
+  if (oe) oe.textContent = o ? `Open: ${o.side} ${o.contracts} @ ${Math.round(o.entryAsk * 100)}¢ (signal ${Math.round((o.signalPrice || o.entryAsk) * 100)}¢) · cost ${money(o.cost + o.entryFee)}${o.mark != null ? ' · mark ' + money(o.mark) : ''} · zone-TP / 92¢ / stop ${o.stopLevel != null ? Math.round(o.stopLevel * 100) + '¢' : '—'} / settle` : 'Open: none — waiting for next ENTER';
+  const te = $(pre + 'Trades');
   if (te) te.textContent = (p.lastTrades && p.lastTrades.length)
     ? 'Last: ' + p.lastTrades.slice(0, 5).map(t => `${t.side} ${Math.round(t.entryAsk * 100)}¢→${t.reason === 'settle' ? t.result : Math.round(t.exitPrice * 100) + '¢ ' + t.reason} ${t.pnl >= 0 ? '+' : ''}$${Number(t.pnl).toFixed(2)}`).join(' · ')
     : 'Last: no closed trades yet';
 }
-
+function drawPaper() {
+  drawPaperAcct('paper', K && K.paper, 'Paper $200');
+  drawPaperAcct('paper800', K && K.paper800, 'Paper $800');
+}
 function setBar(pre, p) {
   const b = p == null ? 50 : p * 100; $(pre + 'b').style.width = b + '%'; $(pre + 's').style.width = (100 - b) + '%';
   $(pre + 'bt').textContent = p == null ? '' : 'BUY ' + b.toFixed(0) + '%'; $(pre + 'st').textContent = p == null ? '' : 'SELL ' + (100 - b).toFixed(0) + '%';
