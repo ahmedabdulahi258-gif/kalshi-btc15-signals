@@ -30,7 +30,13 @@
     // (first RSI peak outside 70/30, second inside) + rolling-60m VWAP
     // location (relay passes o.vwap; session VWAP goes stale in 24/7
     // crypto). Downgrade-only (cap 0.74), never hard veto/timing ban.
-    rsiPeriod: 14, rsiLookback: 25, rsiFreshBars: 6, vwapDownAtr: 0.5
+    rsiPeriod: 14, rsiLookback: 25, rsiFreshBars: 6, vwapDownAtr: 0.5,
+    // STRICT final calls v3 (2026-12-29, mirror of confluence.py):
+    // model pSide >=75% AND edge (pSide-ask) >=14pts on top of
+    // conf>=0.78, ask 50-85c. Backtest 6/7=86% EV +26c ~11/day vs
+    // 12/22=54.5% EV -8.5c ~36/day. No timing ban. n=7 in-sample,
+    // honest live ~70-80%, judge after ~30 strict settled.
+    strictPSide: 0.75, strictEdge: 0.14
   };
   const ema = (arr, n) => { if (arr.length < n) return null; const k = 2 / (n + 1); let e = arr.slice(0, n).reduce((a, b) => a + b, 0) / n; const out = [e]; for (let i = n; i < arr.length; i++) { e = arr[i] * k + e * (1 - k); out.push(e); } return out; };
   const rsiSeries = (closes, n = 14) => { const out = new Array(closes.length).fill(null); if (closes.length <= n) return out;
@@ -225,6 +231,8 @@
       if (M.noAsk < TH.minAsk) guardDn = `Kalshi prices DOWN as underdog (${Math.round(M.noAsk * 100)}¢)`;
       if (M.pUp < TH.modelDisagree) guardUp = `model disagrees (${(M.pUp * 100).toFixed(0)}% up)`;
       if (1 - M.pUp < TH.modelDisagree) guardDn = `model disagrees (${((1 - M.pUp) * 100).toFixed(0)}% down)`;
+      if (M.pUp < TH.strictPSide || eu < TH.strictEdge) guardUp = guardUp || `strict gate: model ${(M.pUp * 100).toFixed(0)}% up, edge ${(eu * 100).toFixed(0)}pts (need 75% + 14pts)`;
+      if (1 - M.pUp < TH.strictPSide || ed < TH.strictEdge) guardDn = guardDn || `strict gate: model ${((1 - M.pUp) * 100).toFixed(0)}% down, edge ${(ed * 100).toFixed(0)}pts (need 75% + 14pts)`;
     }
     // ---- combine ----
     const side = s => {
