@@ -44,7 +44,7 @@ function ingest(id, tMs, px, sz, makerSide, isLive) {
   tape.push([tMs, px, takerBuy ? sz : 0, takerBuy ? 0 : sz]);
   if (isLive) scheduleBars();
   if (tMs < earliestFlowT) earliestFlowT = tMs;
-  if (tMs >= lastTradeT) { lastTradeT = tMs; if (Date.now() - relaySpotAt > 30000) spot = px; /* BRTI-proxy relay spot wins while fresh */ if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
+  if (tMs >= lastTradeT) { lastTradeT = tMs; if (isLive) mpTick(px); if (Date.now() - relaySpotAt > 30000) spot = px; /* BRTI-proxy relay spot wins while fresh */ if (Math.abs(Date.now() - tMs) < 3600e3 && live1) exOff = tMs - Date.now(); }
   dirty = true;
 }
 let barsQueued = false, lastBarDraw = 0;
@@ -105,7 +105,7 @@ function connect() {
     wsLast = Date.now(); if (wsState !== 'live') { wsState = 'live'; setStatus(); if (everLive) backfillTrades(3, 0); everLive = true; }
     const m = JSON.parse(ev.data);
     if (m.type === 'match' || m.type === 'last_match') ingest(+m.trade_id, Date.parse(m.time), +m.price, +m.size, m.side, m.type === 'match');
-    else if (m.type === 'ticker' && m.price) { applyTrade(c1s, 1, Date.now(), +m.price, 0, true); if (Date.now() - relaySpotAt > 30000) spot = +m.price; dirty = true; }
+    else if (m.type === 'ticker' && m.price) { mpTick(+m.price); applyTrade(c1s, 1, Date.now(), +m.price, 0, true); if (Date.now() - relaySpotAt > 30000) spot = +m.price; dirty = true; }
     else if (m.type === 'snapshot') { bookAt = Date.now(); book.bids = new Map(m.bids.map(x => [x[0], +x[1]])); book.asks = new Map(m.asks.map(x => [x[0], +x[1]])); calcBook(); }
     else if (m.type === 'l2update') { bookAt = Date.now(); for (const [s, p, q] of m.changes) { const mp = s === 'buy' ? book.bids : book.asks; if (+q === 0) mp.delete(p); else mp.set(p, +q); } calcBook(); }
     else if (m.type === 'error') console.warn('ws error', m.message || m.reason || m);
@@ -134,7 +134,7 @@ function applyRelayCb(cb, publishedAt) {
   if (Date.now() - relayCbAt > 45000) return; // stale relay state: keep data for reference, don't drive spot/chart/pressure
   const wsStale = Date.now() - wsLast > 10000 || Date.now() - lastTradeT > 20000;
   if (cb.spot != null && (cb.spotSource === 'brti-proxy' || wsStale || spot == null)) {
-    spot = cb.spot; relaySpotAt = Date.now();
+    spot = cb.spot; relaySpotAt = Date.now(); mpAnchor(cb.spot);
   }
   const merge = (map, rows) => {
     if (!rows) return;
@@ -1177,6 +1177,7 @@ let mpDirect = null;         // {market, at} freshest direct-from-Kalshi read
 let mpDirectBusy = false, mpDirectNext = 0, mpDirectFails = 0;
 async function mpDirectPoll() {
   if (mpDirectBusy || document.hidden || Date.now() < mpDirectNext) return;
+  if (Date.now() - mpPushAt < 8000) return; // live push is fresher; jina is fallback only (rate-limited)
   mpDirectBusy = true;
   try {
     const now = nowEx();
@@ -1211,7 +1212,7 @@ function mpMarket() {
 }
 function mpOddsInfo() { // {ageSec, source} for the odds mpMarket() is showing
   const m = mpMarket(); if (!m) return { age: null, source: null };
-  if (mpDirect && m === mpDirect.market) return { age: (Date.now() - mpDirect.at) / 1000, source: 'direct Kalshi' };
+  if (mpDirect && m === mpDirect.market) return { age: (nowEx() - mpDirect.at) / 1000, source: mpDirect.src || 'direct Kalshi' };
   return { age: K && K.kalshiAt ? (nowEx() - K.kalshiAt) / 1000 : null, source: 'Kalshi via relay' };
 }
 const mpAge = () => mpOddsInfo().age;
@@ -1380,7 +1381,8 @@ function mpSlideComplete() {
 let mpSparkPts = [];
 function mpSparkPush(px) {
   const now = Date.now();
-  if (!mpSparkPts.length || now - mpSparkPts[mpSparkPts.length - 1][0] >= 1000) mpSparkPts.push([now, px]);
+  if (!mpSparkPts.length || now - mpSparkPts[mpSparkPts.length - 1][0] >= 100) mpSparkPts.push([now, px]);
+  if (mpSparkPts.length > 2400) mpSparkPts.splice(0, mpSparkPts.length - 2400);
   mpSparkPts = mpSparkPts.filter(p => now - p[0] <= 15 * 60e3);
   const cv = $('mpSpark'); if (!cv || mpSparkPts.length < 2) return;
   const w = cv.clientWidth || 280, h = 92, dpr = window.devicePixelRatio || 1;
@@ -1402,6 +1404,76 @@ function mpSparkPush(px) {
   const last = mpSparkPts[mpSparkPts.length - 1];
   ctx.beginPath(); ctx.arc(X(last[0]), Y(last[1]), 3.5, 0, 7); ctx.fillStyle = '#ff8a00'; ctx.fill();
 }
+
+// ---- fast odds push (Dec 29): relay polls Kalshi every 1s and pushes each
+// signed read via public ntfy SSE; panel renders the instant it lands.
+// GitHub slot CDN lagged 8-40s and Kalshi 403s browser Origin, so this is
+// the fastest honest path. Signature verified before any odds are used.
+const MP_PUSH_HOSTS = ['https://push.tchncs.de', 'https://ntfy.adminforge.de'];
+const MP_PUSH_TOPIC = 'btc15-odds-8d69091cc2af57e3';
+const MP_PUSH_JWK = {"kty": "EC", "crv": "P-256", "x": "lsoGknm0ZwjovQbJ0vWinDTv2pJBV35i6a-Gxisg3tk", "y": "LgwnQO4RxCT0NhAxTfjjCM5FWNhXkATrJryXF7s8GiU"};
+let mpPushKey = null, mpPushAt = 0;
+async function mpPushInit() {
+  try {
+    mpPushKey = await crypto.subtle.importKey('jwk', MP_PUSH_JWK, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  } catch (e) { return; }
+  for (const host of MP_PUSH_HOSTS) {
+    try {
+      const es = new EventSource(host + '/' + MP_PUSH_TOPIC + '/sse');
+      es.onmessage = async ev => {
+        try {
+          const outer = JSON.parse(ev.data);
+          if (!outer || outer.event !== 'message' || !outer.message) return;
+          const { body, sig } = JSON.parse(outer.message);
+          if (!body || !sig) return;
+          const sigBytes = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+          const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, mpPushKey, sigBytes, new TextEncoder().encode(body));
+          if (!ok) return; // unsigned/forged odds never reach the panel
+          const p = JSON.parse(body);
+          if (!p.market || !p.kalshiAt) return;
+          if (mpDirect && p.kalshiAt <= mpDirect.at) return; // dedupe two hosts
+          mpDirect = { market: p.market, at: p.kalshiAt, src: 'Kalshi live' };
+          mpPushAt = Date.now();
+          if (p.spot != null) mpAnchor(p.spot);
+          mpRender(); // immediate: %/multiplier/sheet update on this tick
+        } catch (e) {}
+      };
+    } catch (e) {}
+  }
+}
+// ---- money line: Now price + delta + orange line move on every live tick.
+// Coinbase WS ticks (~20/s) drive it, anchored to the relay BRTI-proxy spot
+// by a smoothed offset so the level matches Kalshi's BRTI basis.
+let mpLivePx = null, mpLiveAt = 0, mpOffset = 0, mpOffsetSet = false, mpTickQueued = false, mpLastTickRender = 0;
+function mpAnchor(brtiSpot) {
+  if (brtiSpot == null || mpLivePx == null || Date.now() - mpLiveAt > 5000) return;
+  const off = brtiSpot - mpLivePx;
+  mpOffset = mpOffsetSet ? mpOffset * 0.7 + off * 0.3 : off;
+  mpOffsetSet = true;
+}
+function mpNowPx() {
+  if (mpLivePx != null && Date.now() - mpLiveAt < 5000) return mpLivePx + (mpOffsetSet ? mpOffset : 0);
+  return spot;
+}
+function mpTick(px) {
+  mpLivePx = px; mpLiveAt = Date.now();
+  const now = performance.now();
+  if (mpTickQueued || now - mpLastTickRender < 100) return; // ~10fps render cap
+  mpTickQueued = true;
+  setTimeout(() => { mpTickQueued = false; mpLastTickRender = performance.now(); try { mpMoneyLine(); } catch (e) {} }, Math.max(0, 100 - (now - mpLastTickRender)));
+}
+function mpMoneyLine() {
+  const m = mpMarket(); if (!m || !$('mpNow')) return;
+  const px = mpNowPx(); if (px == null) return;
+  $('mpNow').textContent = '$' + px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (m.strike) {
+    const d = px - m.strike, de = $('mpDelta');
+    de.textContent = (d >= 0 ? '▲ $' : '▼ $') + Math.abs(d).toFixed(2);
+    de.className = 'mp-delta ' + (d >= 0 ? 'up' : 'dn');
+  }
+  mpSparkPush(px);
+}
+
 function mpRender() {
   const bal = $('mpBal'); if (!bal) return;
   mpSettleCheck(); mpConfirmTick();
@@ -1423,14 +1495,15 @@ function mpRender() {
     const et = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }).format(new Date(Date.parse(m.close)));
     $('mpTargetLab').textContent = et + ' ET target';
     $('mpTarget').textContent = m.strike ? '$' + m.strike.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
-    if (spot != null) {
-      $('mpNow').textContent = '$' + spot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const nowPx = mpNowPx();
+    if (nowPx != null) {
+      $('mpNow').textContent = '$' + nowPx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       if (m.strike) {
-        const d = spot - m.strike, de = $('mpDelta');
+        const d = nowPx - m.strike, de = $('mpDelta');
         de.textContent = (d >= 0 ? '▲ $' : '▼ $') + Math.abs(d).toFixed(2);
         de.className = 'mp-delta ' + (d >= 0 ? 'up' : 'dn');
       }
-      mpSparkPush(spot);
+      mpSparkPush(nowPx);
     }
     const hist = ((K && K.history) || []).filter(e => e.result).slice(-4);
     $('mpPast').innerHTML = 'Past ' + hist.map(e => e.result === 'UP'
@@ -1439,7 +1512,7 @@ function mpRender() {
   const oi = mpOddsInfo(), age = oi.age, oa = $('mpOddsAge');
   if (oa) {
     oa.textContent = age == null ? 'odds —' : age > 10 ? '⚠ odds stale · ' + Math.round(age) + 's ago (' + oi.source + ') — waiting for fresh price'
-      : 'odds ' + Math.max(0, Math.round(age)) + 's ago · ' + oi.source + ' · refresh 3s';
+      : 'odds ' + Math.max(0, Math.round(age)) + 's ago · ' + oi.source + ' · updates every 1s';
     oa.classList.toggle('stale', age == null || age > 10);
   }
   // order-summary preview for selected side + amount
@@ -1508,7 +1581,7 @@ function mpRender() {
   slider.addEventListener('pointerup', endDrag);
   slider.addEventListener('pointercancel', () => { dragging = false; mpSliderReset(); });
   $('mpCustom').value = MP.stake;
-  mpRender(); setInterval(mpRender, 500);
+  mpRender(); setInterval(mpRender, 500); mpPushInit(); setInterval(mpMoneyLine, 250);
   mpDirectPoll(); setInterval(mpDirectPoll, 1000); // poll gate inside enforces 3s cadence, pauses hidden
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { mpDirectNext = 0; mpDirectPoll(); } });
 })();
