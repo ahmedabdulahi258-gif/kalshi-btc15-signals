@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -77,21 +77,29 @@
 </section>
 <aside class="card manual" id="manualPaper">
   <div class="mp-top"><span class="mp-paperbadge">PAPER</span><span class="mp-balwrap">Balance <b id="mpBal">$200.00</b></span></div>
-  <div class="mp-title" id="mpTitle">BTC price up in next 15 mins?</div>
-  <div class="mp-sub" id="mpSub">Kalshi KXBTC15M · loading market…</div>
-  <div class="mp-oddsage" id="mpOddsAge">odds —</div>
-  <div class="mp-buys"><button type="button" id="mpBuyUp" class="mp-buy up"><span class="mp-yn">Yes · UP</span><span id="mpUpPx" class="mp-px">—</span></button><button type="button" id="mpBuyDn" class="mp-buy dn"><span class="mp-yn">No · DOWN</span><span id="mpDnPx" class="mp-px">—</span></button></div>
+  <div class="mp-head"><span class="mp-btcicon">₿</span><span class="mp-title" id="mpTitle">BTC 15 min</span><span class="mp-countwrap"><span id="mpCount">--:--</span><svg class="mp-ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="mp-ringbg" cx="18" cy="18" r="15.5"></circle><circle class="mp-ringfg" id="mpRing" cx="18" cy="18" r="15.5"></circle></svg></span></div>
+  <div class="mp-targetrow">
+    <div class="mp-tcell"><div class="mp-tlab" id="mpTargetLab">— ET target</div><div class="mp-tval" id="mpTarget">—</div></div>
+    <div class="mp-tdiv"></div>
+    <div class="mp-tcell"><div class="mp-tlab">Now <span id="mpDelta" class="mp-delta">—</span></div><div class="mp-tval" id="mpNow">—</div></div>
+  </div>
+  <div class="mp-sparkwrap"><span class="mp-targettag">TARGET ▲</span><canvas id="mpSpark" height="92"></canvas></div>
+  <div class="mp-pastrow"><span class="mp-past" id="mpPast">Past</span><span class="mp-oddsage" id="mpOddsAge">odds —</span></div>
   <label class="mp-lab" for="mpCustom">Amount</label>
   <div class="mp-amount"><span class="mp-dollar">$</span><input id="mpCustom" type="number" inputmode="decimal" min="1" step="1" placeholder="20"></div>
   <div class="mp-stakes"><button type="button" class="mp-stake" data-v="5">$5</button><button type="button" class="mp-stake" data-v="10">$10</button><button type="button" class="mp-stake on" data-v="20">$20</button><button type="button" class="mp-stake" data-v="50">$50</button><button type="button" class="mp-stake" data-v="100">$100</button></div>
   <div class="mp-summary">
-    <div><span id="mpSumSide">Est. contracts (Yes)</span><b id="mpSumContracts">—</b></div>
+    <div><span id="mpSumSide">Est. contracts (Up)</span><b id="mpSumContracts">—</b></div>
     <div><span>Avg. price</span><b id="mpSumAvg">—</b></div>
     <div><span>Fees</span><b id="mpSumFee">—</b></div>
     <div><span>Max payout</span><b id="mpSumPayout">—</b></div>
     <div class="mp-sumtot"><span>Potential return</span><b id="mpSumReturn">—</b></div>
   </div>
-  <div class="mp-hint">Tap Yes or No, then slide to confirm. If odds change, the slide resets — you never fill at a price you didn't slide on.</div>
+  <div class="mp-buys">
+    <div class="mp-buycol"><button type="button" id="mpBuyUp" class="mp-buy up"><span id="mpUpPx">Up · —</span></button><div class="mp-mult" id="mpUpMult">—</div></div>
+    <div class="mp-buycol"><button type="button" id="mpBuyDn" class="mp-buy dn"><span id="mpDnPx">Down · —</span></button><div class="mp-mult" id="mpDnMult">—</div></div>
+  </div>
+  <div class="mp-hint">Tap Up or Down, then slide to confirm. Odds refresh every 3s direct from Kalshi; if they change, the slide resets — you never fill at a price you didn't slide on.</div>
   <div class="mp-poswrap">
     <div class="mp-poshead"><span>Your position</span><span id="mpEqWrap">Equity <b id="mpEq">$200.00</b></span></div>
     <div class="mp-pos" id="mpPos">No open position</div>
@@ -143,5 +151,5 @@
 <script src="confluence.js?v=10"></script>
 <script src="confl_inputs.js?v=1"></script>
 <script src="model.js?v=4"></script>
-<script src="app.js?v=51"></script>
+<script src="app.js?v=52"></script>
 </body></html>

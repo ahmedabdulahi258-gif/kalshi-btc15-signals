@@ -161,7 +161,7 @@ function acceptK(j, slot) {
   if (K && K.market && !j.market && Date.parse(K.market.close) > nowEx() - 20000) j = { ...j, market: K.market };
   if (K && j.market && K.market && j.publishedAt && K.publishedAt && j.publishedAt < K.publishedAt && (K.kalshiAt || 0) >= (j.kalshiAt || 0)) return;
   // if a direct-from-Kalshi read is fresher than the relay's odds, keep its odds and take everything else from the relay
-  if (K && K.direct && K.kalshiAt > (j.kalshiAt || 0) + 1000) j = { ...j, market: K.market, nextMarket: K.nextMarket, kalshiAt: K.kalshiAt, direct: true };
+  if (K && K.direct && K.kalshiAt >= (j.kalshiAt || 0)) j = { ...j, market: K.market, nextMarket: K.nextMarket, kalshiAt: K.kalshiAt, direct: true };
   else kSrc = 'relay';
   K = j; if (slot != null) kSlot = slot; kMode = 'ok'; dirty = true; applyRelayCb(j.cb, j.publishedAt);
   try { localStorage.setItem(LS_K, JSON.stringify(j)); } catch (e) {}
@@ -1169,7 +1169,52 @@ try { const s = JSON.parse(localStorage.getItem(MP_LS) || 'null'); if (s && type
 const mpSave = () => { try { localStorage.setItem(MP_LS, JSON.stringify(MP)); } catch (e) {} };
 let mpSel = 'UP';            // side shown in the order-summary preview
 let mpConfirm = null;        // {kind:'buy'|'cash', side, ticker, price, stake}
-function mpMarket() { return K && K.market ? K.market : null; }
+// Odds source (fixed Dec 29: panel was showing relay odds 8-17s old).
+// Kalshi's API 403s browser Origin, so the direct read goes through the
+// r.jina.ai reader (same route as directPoll) every 3s while visible.
+// Relay odds are only a labeled fallback when the direct read fails.
+let mpDirect = null;         // {market, at} freshest direct-from-Kalshi read
+let mpDirectBusy = false, mpDirectNext = 0, mpDirectFails = 0;
+async function mpDirectPoll() {
+  if (mpDirectBusy || document.hidden || Date.now() < mpDirectNext) return;
+  mpDirectBusy = true;
+  try {
+    const now = nowEx();
+    let ms = [];
+    try { ms = (await jinaJson('https://api.elections.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100')).markets || []; } catch (e) { ms = []; }
+    const covers = ms.some(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time));
+    if (!covers) {
+      const c0 = Math.ceil((now + 500) / 900000) * 900000;
+      for (const c of [c0, c0 + 900000]) {
+        try { const r = (await jinaJson('https://api.elections.kalshi.com/trade-api/v2/markets/' + etTickerC(c))).market; if (r && r.ticker) ms.push(r); } catch (e) {}
+        if (ms.some(x => Date.parse(x.open_time) <= now && now < Date.parse(x.close_time))) break;
+      }
+    }
+    const live = ms.filter(x => x && x.close_time && Date.parse(x.close_time) > now)
+      .sort((x, y) => Date.parse(x.close_time) - Date.parse(y.close_time));
+    const m = live.find(x => Date.parse(x.open_time) <= now) || live[0];
+    if (!m || !(+m.yes_ask_dollars > 0)) throw new Error('no market');
+    mpDirect = { market: mkViewC(m), at: Date.now() };
+    mpDirectFails = 0; mpDirectNext = Date.now() + 3000; // refresh every 3s
+  } catch (e) {
+    mpDirectFails++;
+    mpDirectNext = Date.now() + Math.min(30000, 3000 * Math.pow(2, mpDirectFails)); // back off, relay fallback meanwhile
+  }
+  mpDirectBusy = false;
+  try { mpRender(); } catch (e) {}
+}
+function mpMarket() {
+  // Direct Kalshi read wins whenever it is fresher than the relay's odds.
+  if (mpDirect && Date.parse(mpDirect.market.close) > nowEx() &&
+      (!K || !K.market || mpDirect.at >= (K.kalshiAt || 0))) return mpDirect.market;
+  return K && K.market ? K.market : (mpDirect ? mpDirect.market : null);
+}
+function mpOddsInfo() { // {ageSec, source} for the odds mpMarket() is showing
+  const m = mpMarket(); if (!m) return { age: null, source: null };
+  if (mpDirect && m === mpDirect.market) return { age: (Date.now() - mpDirect.at) / 1000, source: 'direct Kalshi' };
+  return { age: K && K.kalshiAt ? (nowEx() - K.kalshiAt) / 1000 : null, source: 'Kalshi via relay' };
+}
+const mpAge = () => mpOddsInfo().age;
 function mpAskBid(side) { const m = mpMarket(); if (!m) return [null, null]; return side === 'UP' ? [m.yesAsk, m.yesBid] : [m.noAsk, m.noBid]; }
 function mpContractsFor(stake, ask) { let c = Math.floor(stake / ask); while (c > 0 && c * ask + mpFee(c, ask) > stake + 1e-9) c--; return c; }
 function mpQuote(side, stake) {
@@ -1199,7 +1244,7 @@ function mpExecuteBuy(side, stake, expectedPrice) {
   mpSettleCheck();
   const m = mpMarket(); const msg = $('mpMsg');
   if (!m || Date.parse(m.close) <= nowEx()) { msg.textContent = 'Round closed — wait for next round.'; return false; }
-  const age = kAge(); if (age == null || age > 10) { msg.textContent = 'Odds stale — waiting for fresh price.'; return false; }
+  const age = mpAge(); if (age == null || age > 10) { msg.textContent = 'Odds stale — waiting for fresh price.'; return false; }
   if (MP.pos && (MP.pos.side !== side || MP.pos.ticker !== m.ticker)) { msg.textContent = 'Cash out / settle current position first.'; return false; }
   const [ask] = mpAskBid(side);
   if (!ask || Math.abs(ask - expectedPrice) > 1e-9) return false; // price moved: caller re-shows new price
@@ -1230,7 +1275,7 @@ function mpSheetRowsHTML() {
     const q = mpQuote(cf.side, cf.stake);
     if (!q) return row('Price', '—');
     const ret = q.payout - q.cost;
-    return row('Side', (cf.side === 'UP' ? 'Yes · UP' : 'No · DOWN')) +
+    return row('Side', (cf.side === 'UP' ? 'Up' : 'Down')) +
       row('Price', mpCent(cf.price)) +
       row('Contracts', q.contracts) +
       row('Fees', mpMoney(q.fee)) +
@@ -1241,7 +1286,7 @@ function mpSheetRowsHTML() {
   const p = MP.pos; if (!p) return '';
   const fee = mpFee(p.contracts, cf.price);
   const val = Math.max(0, p.contracts * cf.price - fee);
-  return row('Side', (p.side === 'UP' ? 'Yes · UP' : 'No · DOWN')) +
+  return row('Side', (p.side === 'UP' ? 'Up' : 'Down')) +
     row('Contracts', p.contracts) +
     row('Sell price (bid)', mpCent(cf.price)) +
     row('Fees', mpMoney(fee)) +
@@ -1255,10 +1300,10 @@ function mpSliderReset() {
 function mpSheetPaint(oddsNote) {
   const cf = mpConfirm; if (!cf) return;
   const m = mpMarket();
-  $('mpSheetTitle').textContent = cf.kind === 'buy' ? 'Buy ' + (cf.side === 'UP' ? 'Yes' : 'No') : 'Cash out';
-  $('mpSheetMarket').textContent = 'BTC price up in next 15 mins?' + (m && m.strike ? '  ·  strike $' + Math.round(m.strike).toLocaleString() : '');
+  $('mpSheetTitle').textContent = cf.kind === 'buy' ? 'Buy ' + (cf.side === 'UP' ? 'Up' : 'Down') : 'Cash out';
+  $('mpSheetMarket').textContent = 'BTC 15 min' + (m && m.strike ? '  ·  target $' + Math.round(m.strike).toLocaleString() : '');
   $('mpSheetRows').innerHTML = mpSheetRowsHTML();
-  $('mpSlideText').textContent = cf.kind === 'buy' ? 'Slide to buy ' + (cf.side === 'UP' ? 'Yes' : 'No') + ' · ' + mpCent(cf.price) : 'Slide to cash out · ' + mpCent(cf.price);
+  $('mpSlideText').textContent = cf.kind === 'buy' ? 'Slide to buy ' + (cf.side === 'UP' ? 'Up' : 'Down') + ' · ' + mpCent(cf.price) : 'Slide to cash out · ' + mpCent(cf.price);
   $('mpSlider').className = 'mp-slider' + (cf.kind === 'cash' ? ' cash' : cf.side === 'DOWN' ? ' dn' : '');
   const oc = $('mpOddsChange');
   if (oddsNote) { oc.textContent = oddsNote; oc.classList.remove('hide'); }
@@ -1269,7 +1314,7 @@ function mpOpenConfirm(kind, side) {
   const m = mpMarket(); const msg = $('mpMsg');
   if (!m) { msg.textContent = 'No live market yet.'; return; }
   if (Date.parse(m.close) <= nowEx()) { msg.textContent = 'Round closed — wait for next round.'; return; }
-  const age = kAge(); if (age == null || age > 10) { msg.textContent = 'Odds stale — waiting for fresh price.'; return; }
+  const age = mpAge(); if (age == null || age > 10) { msg.textContent = 'Odds stale — waiting for fresh price.'; return; }
   if (kind === 'buy') {
     if (MP.pos && (MP.pos.side !== side || MP.pos.ticker !== m.ticker)) { msg.textContent = 'Cash out / settle current position first.'; return; }
     const stake = Math.min(+MP.stake || 0, MP.balance);
@@ -1287,7 +1332,7 @@ function mpOpenConfirm(kind, side) {
   }
   mpSliderReset(); mpSheetPaint(null);
   $('mpSheetWrap').classList.remove('hide');
-  try { directPoll(true); } catch (e) {} // freshest possible odds while he slides
+  mpDirectNext = 0; mpDirectPoll(); // freshest possible odds while he slides
   mpRender();
 }
 function mpCloseConfirm() { mpConfirm = null; $('mpSheetWrap').classList.add('hide'); mpSliderReset(); }
@@ -1298,8 +1343,8 @@ function mpConfirmTick() {
   if (!m || m.ticker !== cf.ticker || Date.parse(m.close) <= nowEx()) {
     mpCloseConfirm(); $('mpMsg').textContent = 'Round ended — order cancelled, nothing filled.'; return;
   }
-  const age = kAge();
-  if (age == null || age > 4) { try { directPoll(true); } catch (e) {} }
+  const age = mpAge();
+  if (age == null || age > 4) { mpDirectNext = Math.min(mpDirectNext, Date.now()); mpDirectPoll(); }
   if (age == null || age > 10) { // dead price: freeze the slide until fresh odds land
     mpSliderReset(); $('mpSlider').classList.add('off');
     const oc = $('mpOddsChange'); oc.textContent = '⏳ Odds stale (' + (age == null ? '—' : Math.round(age) + 's') + ') — waiting for fresh price. Slide disabled.';
@@ -1317,7 +1362,7 @@ function mpConfirmTick() {
 }
 function mpSlideComplete() {
   const cf = mpConfirm; if (!cf) return;
-  const age = kAge();
+  const age = mpAge();
   if (age == null || age > 10) { mpSliderReset(); mpConfirmTick(); return; }
   // Re-check price at the exact moment the slide completes.
   const [ask, bid] = mpAskBid(cf.side);
@@ -1332,27 +1377,74 @@ function mpSlideComplete() {
   if (ok) mpCloseConfirm();
   else { mpSliderReset(); mpConfirmTick(); }
 }
+let mpSparkPts = [];
+function mpSparkPush(px) {
+  const now = Date.now();
+  if (!mpSparkPts.length || now - mpSparkPts[mpSparkPts.length - 1][0] >= 1000) mpSparkPts.push([now, px]);
+  mpSparkPts = mpSparkPts.filter(p => now - p[0] <= 15 * 60e3);
+  const cv = $('mpSpark'); if (!cv || mpSparkPts.length < 2) return;
+  const w = cv.clientWidth || 280, h = 92, dpr = window.devicePixelRatio || 1;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const m = mpMarket(), strike = m && m.strike;
+  let lo = Math.min(...mpSparkPts.map(p => p[1])), hi = Math.max(...mpSparkPts.map(p => p[1]));
+  if (strike) { lo = Math.min(lo, strike); hi = Math.max(hi, strike); }
+  const padY = Math.max(1, (hi - lo) * 0.15); lo -= padY; hi += padY;
+  const X = t => (t - mpSparkPts[0][0]) / Math.max(1, now - mpSparkPts[0][0]) * (w - 8);
+  const Y = v => h - 4 - (v - lo) / (hi - lo) * (h - 12);
+  if (strike) { ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(0, Y(strike)); ctx.lineTo(w, Y(strike)); ctx.stroke(); ctx.setLineDash([]); }
+  ctx.beginPath();
+  mpSparkPts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+  ctx.strokeStyle = '#ff8a00'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.lineTo(X(now), h); ctx.lineTo(X(mpSparkPts[0][0]), h); ctx.closePath();
+  const gr = ctx.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,138,0,.45)'); gr.addColorStop(1, 'rgba(255,138,0,0)');
+  ctx.fillStyle = gr; ctx.fill();
+  const last = mpSparkPts[mpSparkPts.length - 1];
+  ctx.beginPath(); ctx.arc(X(last[0]), Y(last[1]), 3.5, 0, 7); ctx.fillStyle = '#ff8a00'; ctx.fill();
+}
 function mpRender() {
   const bal = $('mpBal'); if (!bal) return;
   mpSettleCheck(); mpConfirmTick();
   const m = mpMarket();
   const [upAsk, upBid] = mpAskBid('UP'), [dnAsk, dnBid] = mpAskBid('DOWN');
-  $('mpUpPx').textContent = mpCent(upAsk); $('mpDnPx').textContent = mpCent(dnAsk);
+  // Kalshi phone buttons: "Up · 51%" (ask cents as %) + payout multiple under
+  // it, net of entry fee: 1 / (p + 0.07*p*(1-p))  (51c -> 1.90x, as in app).
+  const mpPct = x => x == null || !(x > 0) ? '—' : Math.round(x * 100) + '%';
+  const mpMult = x => x == null || !(x > 0) || x >= 1 ? '—' : (1 / (x + 0.07 * x * (1 - x))).toFixed(2) + 'x';
+  $('mpUpPx').textContent = 'Up · ' + mpPct(upAsk); $('mpDnPx').textContent = 'Down · ' + mpPct(dnAsk);
+  $('mpUpMult').textContent = mpMult(upAsk); $('mpDnMult').textContent = mpMult(dnAsk);
   $('mpBuyUp').classList.toggle('sel', mpSel === 'UP');
   $('mpBuyDn').classList.toggle('sel', mpSel === 'DOWN');
   if (m) {
     const left = Math.max(0, Math.round((Date.parse(m.close) - nowEx()) / 1000));
-    $('mpSub').textContent = 'Kalshi KXBTC15M' + (m.strike ? ' · strike $' + Math.round(m.strike).toLocaleString() : '') +
-      ' · closes ' + hhmm(Date.parse(m.close)) + ' · ' + Math.floor(left / 60) + ':' + pad(left % 60) + ' left';
+    $('mpCount').textContent = Math.floor(left / 60) + ':' + pad(left % 60);
+    const ring = $('mpRing');
+    if (ring) { const C = 2 * Math.PI * 15.5; ring.style.strokeDasharray = C; ring.style.strokeDashoffset = C * (1 - Math.min(1, left / 900)); }
+    const et = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }).format(new Date(Date.parse(m.close)));
+    $('mpTargetLab').textContent = et + ' ET target';
+    $('mpTarget').textContent = m.strike ? '$' + m.strike.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
+    if (spot != null) {
+      $('mpNow').textContent = '$' + spot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      if (m.strike) {
+        const d = spot - m.strike, de = $('mpDelta');
+        de.textContent = (d >= 0 ? '▲ $' : '▼ $') + Math.abs(d).toFixed(2);
+        de.className = 'mp-delta ' + (d >= 0 ? 'up' : 'dn');
+      }
+      mpSparkPush(spot);
+    }
+    const hist = ((K && K.history) || []).filter(e => e.result).slice(-4);
+    $('mpPast').innerHTML = 'Past ' + hist.map(e => e.result === 'UP'
+      ? '<span class="mp-pastup">▲</span>' : '<span class="mp-pastdn">▼</span>').join(' ');
   }
-  const age = kAge(), oa = $('mpOddsAge');
+  const oi = mpOddsInfo(), age = oi.age, oa = $('mpOddsAge');
   if (oa) {
-    oa.textContent = age == null ? 'odds —' : age > 10 ? '⚠ odds stale · ' + Math.round(age) + 's ago — waiting for fresh price' : 'odds ' + Math.max(0, Math.round(age)) + 's ago · live Kalshi';
+    oa.textContent = age == null ? 'odds —' : age > 10 ? '⚠ odds stale · ' + Math.round(age) + 's ago (' + oi.source + ') — waiting for fresh price'
+      : 'odds ' + Math.max(0, Math.round(age)) + 's ago · ' + oi.source + ' · refresh 3s';
     oa.classList.toggle('stale', age == null || age > 10);
   }
   // order-summary preview for selected side + amount
   const q = mpQuote(mpSel, +MP.stake || 0);
-  $('mpSumSide').textContent = 'Est. contracts (' + (mpSel === 'UP' ? 'Yes' : 'No') + ')';
+  $('mpSumSide').textContent = 'Est. contracts (' + (mpSel === 'UP' ? 'Up' : 'Down') + ')';
   $('mpSumContracts').textContent = q && q.contracts ? q.contracts : '—';
   $('mpSumAvg').textContent = q ? mpCent(q.ask) : '—';
   $('mpSumFee').textContent = q && q.contracts ? mpMoney(q.fee) : '—';
@@ -1366,8 +1458,8 @@ function mpRender() {
     const val = bid != null && bid > 0 ? Math.max(0, p.contracts * bid - mpFee(p.contracts, bid)) : null;
     if (val != null) equity += val;
     const left = Math.max(0, Math.round((p.close - nowEx()) / 1000));
-    posTxt = (p.side === 'UP' ? 'Yes · UP' : 'No · DOWN') + ' · ' + p.contracts + ' contracts · avg entry ' + mpCent(p.cost / p.contracts) + ' · cost ' + mpMoney(p.cost) + (live ? ' · bid ' + mpCent(bid) + ' · ' + Math.floor(left / 60) + ':' + pad(left % 60) + ' left' : ' · settling…');
-    if (val != null) { const u = val - p.cost; pnlTxt = 'Cash-out value ' + mpMoney(val) + ' · unrealized ' + mpSigned(u); $('mpPnl').style.color = u >= 0 ? '#007a5c' : '#c81e1e'; }
+    posTxt = (p.side === 'UP' ? 'Up' : 'Down') + ' · ' + p.contracts + ' contracts · avg entry ' + mpCent(p.cost / p.contracts) + ' · cost ' + mpMoney(p.cost) + (live ? ' · bid ' + mpCent(bid) + ' · ' + Math.floor(left / 60) + ':' + pad(left % 60) + ' left' : ' · settling…');
+    if (val != null) { const u = val - p.cost; pnlTxt = 'Cash-out value ' + mpMoney(val) + ' · unrealized ' + mpSigned(u); $('mpPnl').style.color = u >= 0 ? '#00d99a' : '#ff5a5a'; }
   }
   bal.textContent = mpMoney(MP.balance);
   $('mpEq').textContent = mpMoney(equity);
@@ -1376,7 +1468,7 @@ function mpRender() {
   const wins = MP.trades.filter(t => t.pnl > 0).length, losses = MP.trades.filter(t => t.pnl < 0).length;
   const tot = MP.trades.reduce((a, t) => a + t.pnl, 0);
   $('mpRecord').textContent = wins + 'W–' + losses + 'L · total P&L ' + mpSigned(tot) + ' · ' + MP.trades.length + ' trades';
-  $('mpHist').innerHTML = MP.trades.slice(0, 20).map(t => '<div>' + hhmm(t.t) + ' ' + t.side + ' ' + t.contracts + ' @ ' + Math.round(t.entry * 100) + '¢ → ' + (t.reason.startsWith('settled') ? t.reason : Math.round(t.exit * 100) + '¢ ' + t.reason) + ' <b style="color:' + (t.pnl >= 0 ? '#007a5c' : '#c81e1e') + '">' + mpSigned(t.pnl) + '</b></div>').join('') || '<div>No trades yet — pick an amount, tap Yes or No, then slide to confirm.</div>';
+  $('mpHist').innerHTML = MP.trades.slice(0, 20).map(t => '<div>' + hhmm(t.t) + ' ' + t.side + ' ' + t.contracts + ' @ ' + Math.round(t.entry * 100) + '¢ → ' + (t.reason.startsWith('settled') ? t.reason : Math.round(t.exit * 100) + '¢ ' + t.reason) + ' <b style="color:' + (t.pnl >= 0 ? '#00d99a' : '#ff5a5a') + '">' + mpSigned(t.pnl) + '</b></div>').join('') || '<div>No trades yet — pick an amount, tap Up or Down, then slide to confirm.</div>';
   const closed = !m || Date.parse(m.close) <= nowEx();
   const stale = age == null || age > 10;
   $('mpBuyUp').disabled = closed || stale || (p && p.side !== 'UP');
@@ -1417,6 +1509,8 @@ function mpRender() {
   slider.addEventListener('pointercancel', () => { dragging = false; mpSliderReset(); });
   $('mpCustom').value = MP.stake;
   mpRender(); setInterval(mpRender, 500);
+  mpDirectPoll(); setInterval(mpDirectPoll, 1000); // poll gate inside enforces 3s cadence, pauses hidden
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { mpDirectNext = 0; mpDirectPoll(); } });
 })();
 
 })();
