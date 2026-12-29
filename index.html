@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=14">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -76,20 +76,44 @@
   <div class="cap">Pinch / drag to zoom &amp; pan · press &amp; hold for crosshair · dashed amber = strike · blue lines = 15‑min window · bars below = buy−sell volume per candle</div>
 </section>
 <aside class="card manual" id="manualPaper">
-  <div class="row-h"><b>Manual paper trade</b><small>PAPER · no real money</small></div>
-  <div class="mp-bal"><div><label>Balance</label><b id="mpBal">$200.00</b></div><div><label>Equity</label><b id="mpEq">$200.00</b></div></div>
+  <div class="mp-top"><span class="mp-paperbadge">PAPER</span><span class="mp-balwrap">Balance <b id="mpBal">$200.00</b></span></div>
+  <div class="mp-title" id="mpTitle">BTC price up in next 15 mins?</div>
+  <div class="mp-sub" id="mpSub">Kalshi KXBTC15M · loading market…</div>
+  <div class="mp-buys"><button type="button" id="mpBuyUp" class="mp-buy up"><span class="mp-yn">Yes · UP</span><span id="mpUpPx" class="mp-px">—</span></button><button type="button" id="mpBuyDn" class="mp-buy dn"><span class="mp-yn">No · DOWN</span><span id="mpDnPx" class="mp-px">—</span></button></div>
+  <label class="mp-lab" for="mpCustom">Amount</label>
+  <div class="mp-amount"><span class="mp-dollar">$</span><input id="mpCustom" type="number" inputmode="decimal" min="1" step="1" placeholder="20"></div>
+  <div class="mp-stakes"><button type="button" class="mp-stake" data-v="5">$5</button><button type="button" class="mp-stake" data-v="10">$10</button><button type="button" class="mp-stake on" data-v="20">$20</button><button type="button" class="mp-stake" data-v="50">$50</button><button type="button" class="mp-stake" data-v="100">$100</button></div>
+  <div class="mp-summary">
+    <div><span id="mpSumSide">Est. contracts (Yes)</span><b id="mpSumContracts">—</b></div>
+    <div><span>Avg. price</span><b id="mpSumAvg">—</b></div>
+    <div><span>Fees</span><b id="mpSumFee">—</b></div>
+    <div><span>Max payout</span><b id="mpSumPayout">—</b></div>
+    <div class="mp-sumtot"><span>Potential return</span><b id="mpSumReturn">—</b></div>
+  </div>
+  <div class="mp-hint">Tap Yes or No, then slide to confirm. If odds change, the slide resets — you never fill at a price you didn't slide on.</div>
+  <div class="mp-poswrap">
+    <div class="mp-poshead"><span>Your position</span><span id="mpEqWrap">Equity <b id="mpEq">$200.00</b></span></div>
+    <div class="mp-pos" id="mpPos">No open position</div>
+    <div class="mp-pnl" id="mpPnl"></div>
+    <button type="button" id="mpCash" class="mp-cash" disabled>Cash out</button>
+  </div>
   <div class="cap" id="mpRecord">0W–0L</div>
-  <label class="mp-lab">Stake</label>
-  <div class="mp-stakes"><button type="button" class="mp-stake" data-v="5">$5</button><button type="button" class="mp-stake" data-v="10">$10</button><button type="button" class="mp-stake on" data-v="20">$20</button><button type="button" class="mp-stake" data-v="50">$50</button><input id="mpCustom" type="number" inputmode="decimal" min="1" step="1" placeholder="Custom $"></div>
-  <div class="mp-buys"><button type="button" id="mpBuyUp" class="mp-buy up">Buy UP <span id="mpUpPx">—</span></button><button type="button" id="mpBuyDn" class="mp-buy dn">Buy DOWN <span id="mpDnPx">—</span></button></div>
-  <div class="mp-pos" id="mpPos">No open position</div>
-  <div class="mp-pnl" id="mpPnl"></div>
-  <button type="button" id="mpCash" class="mp-cash" disabled>Cash out at bid</button>
-  <div class="cap" id="mpMsg">Live Kalshi 15-min odds · fill at ask, cash out at bid, Kalshi fees included. One position at a time; tap same side again to add.</div>
+  <div class="cap" id="mpMsg">PAPER only · no real money · fill at ask, cash out at bid, Kalshi fees included. One position at a time; tap same side again to add.</div>
   <div class="mp-hist" id="mpHist"></div>
   <button type="button" id="mpReset" class="mp-reset">Reset to $200</button>
   <div class="cap">Saved on this device. Held to close = settles $1/$0 per contract from the round result. Fills assume full size at ask/bid.</div>
 </aside>
+<div class="mp-sheetwrap hide" id="mpSheetWrap" role="dialog" aria-modal="true" aria-label="Confirm paper order">
+  <div class="mp-sheet">
+    <div class="mp-sheethead"><b id="mpSheetTitle">Confirm order</b><span class="mp-paperbadge">PAPER</span><button type="button" id="mpSheetClose" aria-label="Cancel">✕</button></div>
+    <div class="mp-sheetmarket" id="mpSheetMarket">BTC price up in next 15 mins?</div>
+    <div class="mp-oddschange hide" id="mpOddsChange"></div>
+    <div class="mp-summary mp-sheetsummary" id="mpSheetRows"></div>
+    <div class="mp-slider" id="mpSlider"><div class="mp-slidefill" id="mpSlideFill"></div><span class="mp-slidetext" id="mpSlideText">Slide to confirm</span><div class="mp-slidethumb" id="mpSlideThumb">››</div></div>
+    <button type="button" id="mpSheetCancel" class="mp-sheetcancel">Cancel</button>
+    <div class="mp-sheethint">Price is live. If it changes before you finish sliding, this resets and shows the new price — slide again to accept it.</div>
+  </div>
+</div>
 </div>
 
 <section class="card" id="zonePanel">
@@ -118,5 +142,5 @@
 <script src="confluence.js?v=10"></script>
 <script src="confl_inputs.js?v=1"></script>
 <script src="model.js?v=4"></script>
-<script src="app.js?v=48"></script>
+<script src="app.js?v=49"></script>
 </body></html>
