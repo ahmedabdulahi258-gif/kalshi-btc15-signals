@@ -202,7 +202,7 @@ async function directPoll() {
     const nx = live.find(x => Date.parse(x.open_time) >= Date.parse(m.close_time));
     const nk = { ...(K || {}), market: mkViewC(m), nextMarket: nx ? mkViewC(nx) : null, kalshiAt: Date.now(), direct: true };
     // take the direct data when the relay's odds are older than 12s, or when the relay's market is a finished round
-    const relayOld = !K || !K.market || (K.kalshiAt || 0) < Date.now() - 12000 || Date.parse(K.market.close) <= Date.now();
+    const relayOld = !K || !K.market || (K.kalshiAt || 0) < Date.now() - 4000 || Date.parse(K.market.close) <= Date.now(); // freshest odds win: direct read replaces relay odds older than 4s
     if (relayOld) { K = nk; kSrc = 'direct'; kMode = 'ok'; dirty = true; try { localStorage.setItem(LS_K, JSON.stringify(K)); } catch (e) {} }
     directFails = 0;
   } catch (e) { directFails++; }
@@ -1199,7 +1199,7 @@ function mpExecuteBuy(side, stake, expectedPrice) {
   mpSettleCheck();
   const m = mpMarket(); const msg = $('mpMsg');
   if (!m || Date.parse(m.close) <= nowEx()) { msg.textContent = 'Round closed — wait for next round.'; return false; }
-  const age = kAge(); if (age != null && age > 60) { msg.textContent = 'Odds stale (' + Math.round(age) + 's) — not filling.'; return false; }
+  const age = kAge(); if (age == null || age > 10) { msg.textContent = 'Odds stale — waiting for fresh price.'; return false; }
   if (MP.pos && (MP.pos.side !== side || MP.pos.ticker !== m.ticker)) { msg.textContent = 'Cash out / settle current position first.'; return false; }
   const [ask] = mpAskBid(side);
   if (!ask || Math.abs(ask - expectedPrice) > 1e-9) return false; // price moved: caller re-shows new price
@@ -1269,7 +1269,7 @@ function mpOpenConfirm(kind, side) {
   const m = mpMarket(); const msg = $('mpMsg');
   if (!m) { msg.textContent = 'No live market yet.'; return; }
   if (Date.parse(m.close) <= nowEx()) { msg.textContent = 'Round closed — wait for next round.'; return; }
-  const age = kAge(); if (age != null && age > 60) { msg.textContent = 'Odds stale (' + Math.round(age) + 's) — not filling.'; return; }
+  const age = kAge(); if (age == null || age > 10) { msg.textContent = 'Odds stale — waiting for fresh price.'; return; }
   if (kind === 'buy') {
     if (MP.pos && (MP.pos.side !== side || MP.pos.ticker !== m.ticker)) { msg.textContent = 'Cash out / settle current position first.'; return; }
     const stake = Math.min(+MP.stake || 0, MP.balance);
@@ -1297,6 +1297,13 @@ function mpConfirmTick() {
   if (!m || m.ticker !== cf.ticker || Date.parse(m.close) <= nowEx()) {
     mpCloseConfirm(); $('mpMsg').textContent = 'Round ended — order cancelled, nothing filled.'; return;
   }
+  const age = kAge();
+  if (age == null || age > 10) { // dead price: freeze the slide until fresh odds land
+    mpSliderReset(); $('mpSlider').classList.add('off');
+    const oc = $('mpOddsChange'); oc.textContent = '⏳ Odds stale (' + (age == null ? '—' : Math.round(age) + 's') + ') — waiting for fresh price. Slide disabled.';
+    oc.classList.remove('hide'); return;
+  }
+  $('mpSlider').classList.remove('off');
   const [ask, bid] = mpAskBid(cf.side);
   const live = cf.kind === 'buy' ? ask : bid;
   if (live == null || !(live > 0)) return;
@@ -1308,6 +1315,8 @@ function mpConfirmTick() {
 }
 function mpSlideComplete() {
   const cf = mpConfirm; if (!cf) return;
+  const age = kAge();
+  if (age == null || age > 10) { mpSliderReset(); mpConfirmTick(); return; }
   // Re-check price at the exact moment the slide completes.
   const [ask, bid] = mpAskBid(cf.side);
   const live = cf.kind === 'buy' ? ask : bid;
@@ -1333,6 +1342,11 @@ function mpRender() {
     const left = Math.max(0, Math.round((Date.parse(m.close) - nowEx()) / 1000));
     $('mpSub').textContent = 'Kalshi KXBTC15M' + (m.strike ? ' · strike $' + Math.round(m.strike).toLocaleString() : '') +
       ' · closes ' + hhmm(Date.parse(m.close)) + ' · ' + Math.floor(left / 60) + ':' + pad(left % 60) + ' left';
+  }
+  const age = kAge(), oa = $('mpOddsAge');
+  if (oa) {
+    oa.textContent = age == null ? 'odds —' : age > 10 ? '⚠ odds stale · ' + Math.round(age) + 's ago — waiting for fresh price' : 'odds ' + Math.max(0, Math.round(age)) + 's ago · live Kalshi';
+    oa.classList.toggle('stale', age == null || age > 10);
   }
   // order-summary preview for selected side + amount
   const q = mpQuote(mpSel, +MP.stake || 0);
@@ -1362,9 +1376,10 @@ function mpRender() {
   $('mpRecord').textContent = wins + 'W–' + losses + 'L · total P&L ' + mpSigned(tot) + ' · ' + MP.trades.length + ' trades';
   $('mpHist').innerHTML = MP.trades.slice(0, 20).map(t => '<div>' + hhmm(t.t) + ' ' + t.side + ' ' + t.contracts + ' @ ' + Math.round(t.entry * 100) + '¢ → ' + (t.reason.startsWith('settled') ? t.reason : Math.round(t.exit * 100) + '¢ ' + t.reason) + ' <b style="color:' + (t.pnl >= 0 ? '#007a5c' : '#c81e1e') + '">' + mpSigned(t.pnl) + '</b></div>').join('') || '<div>No trades yet — pick an amount, tap Yes or No, then slide to confirm.</div>';
   const closed = !m || Date.parse(m.close) <= nowEx();
-  $('mpBuyUp').disabled = closed || (p && p.side !== 'UP');
-  $('mpBuyDn').disabled = closed || (p && p.side !== 'DOWN');
-  $('mpCash').disabled = !p;
+  const stale = age == null || age > 10;
+  $('mpBuyUp').disabled = closed || stale || (p && p.side !== 'UP');
+  $('mpBuyDn').disabled = closed || stale || (p && p.side !== 'DOWN');
+  $('mpCash').disabled = !p || stale;
   document.querySelectorAll('.mp-stake').forEach(b => b.classList.toggle('on', +b.dataset.v === +MP.stake));
 }
 (function mpInit() {
