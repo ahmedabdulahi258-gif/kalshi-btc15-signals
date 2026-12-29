@@ -176,10 +176,10 @@ async function jinaJson(url) {
   if (i < 0 || k < i) throw new Error('no json');
   return JSON.parse(t.slice(i, k + 1));
 }
-async function directPoll() {
+async function directPoll(force) {
   if (directBusy && Date.now() - directAt < 15000) return;
   const rolling = !K || !K.market || Date.parse(K.market.close) <= nowEx() + 2000;   // round just closed / closing: look for the new round faster
-  if (Date.now() - directAt < (rolling ? 3000 : 6500) + Math.min(directFails, 3) * 5000) return;
+  if (Date.now() - directAt < (force ? 3000 : rolling ? 3000 : 6500) + Math.min(directFails, 3) * 5000) return;
   directBusy = true; directAt = Date.now();
   try {
     const now = nowEx();
@@ -1287,6 +1287,7 @@ function mpOpenConfirm(kind, side) {
   }
   mpSliderReset(); mpSheetPaint(null);
   $('mpSheetWrap').classList.remove('hide');
+  try { directPoll(true); } catch (e) {} // freshest possible odds while he slides
   mpRender();
 }
 function mpCloseConfirm() { mpConfirm = null; $('mpSheetWrap').classList.add('hide'); mpSliderReset(); }
@@ -1298,6 +1299,7 @@ function mpConfirmTick() {
     mpCloseConfirm(); $('mpMsg').textContent = 'Round ended — order cancelled, nothing filled.'; return;
   }
   const age = kAge();
+  if (age == null || age > 4) { try { directPoll(true); } catch (e) {} }
   if (age == null || age > 10) { // dead price: freeze the slide until fresh odds land
     mpSliderReset(); $('mpSlider').classList.add('off');
     const oc = $('mpOddsChange'); oc.textContent = '⏳ Odds stale (' + (age == null ? '—' : Math.round(age) + 's') + ') — waiting for fresh price. Slide disabled.';
