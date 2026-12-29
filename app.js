@@ -213,7 +213,7 @@ async function kPoll() { // newest immutable 4s-slot files (each URL is fetched 
   try {
     const top = Math.floor((Date.now() - 4000) / 4000);   // box clock ~ real clock; search a wide window so clock skew / slow publishes don't blank the page
     const tries = []; for (let i = 0; i < 12; i++) tries.push(top - i);
-    const res = await Promise.all(tries.map(s => fetchT(RAW + s + '.json', 6000).then(r => r.ok ? r.json().then(j => [s, j]) : null).catch(() => null)));
+    const res = await Promise.all(tries.map(s => fetchT(RAW + s + '.json?cb=' + Date.now(), 6000).then(r => r.ok ? r.json().then(j => [s, j]) : null).catch(() => null)));
     const best = res.filter(Boolean).sort((x, y) => y[0] - x[0])[0];
     if (best) acceptK(best[1], best[0]);
     else if (!K || !K.market) {
