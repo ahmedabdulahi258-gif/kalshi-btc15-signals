@@ -1149,4 +1149,104 @@ function trackLock(gv, m) {
   for (const e of (K && K.history) || []) if (e.locked && (!LK[e.ticker] || !LK[e.ticker].locked)) { LK[e.ticker] = { ...(LK[e.ticker] || {}), close: Date.parse(e.close), locked: e.locked, t: e.lockedAt ? Date.parse(e.lockedAt) : Date.parse(e.close) - 60e3, conf: e.lockConf ?? null, lost: !!e.lockLost }; ch = true; }
   if (ch) { lkSave(); cpMarkerSig = ''; }
 }
+
+// ---------------- manual paper trading (user-controlled, PAPER only) ----------------
+// One open position at a time; can add more of same side/round, opposite only
+// after cash-out/settlement. Fills at live Kalshi ask, cash-out at live bid,
+// Kalshi taker fee both ways, no settlement fee. State in localStorage.
+const MP_LS = 'btc15_manual_paper_v1';
+const mpFee = (c, p) => Math.ceil(0.07 * c * p * (1 - p) * 10000) / 10000;
+const mpMoney = x => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
+const mpSigned = x => (x >= 0 ? '+' : '-') + '$' + Math.abs(x).toFixed(2);
+let MP = { balance: 200, stake: 20, pos: null, trades: [] };
+try { const s = JSON.parse(localStorage.getItem(MP_LS) || 'null'); if (s && typeof s.balance === 'number') MP = { stake: 20, pos: null, trades: [], ...s }; } catch (e) {}
+const mpSave = () => { try { localStorage.setItem(MP_LS, JSON.stringify(MP)); } catch (e) {} };
+function mpMarket() { return K && K.market ? K.market : null; }
+function mpAskBid(side) { const m = mpMarket(); if (!m) return [null, null]; return side === 'UP' ? [m.yesAsk, m.yesBid] : [m.noAsk, m.noBid]; }
+function mpContractsFor(stake, ask) { let c = Math.floor(stake / ask); while (c > 0 && c * ask + mpFee(c, ask) > stake + 1e-9) c--; return c; }
+function mpClosePos(exitPrice, reason, payout) {
+  const p = MP.pos; if (!p) return;
+  const proceeds = payout != null ? payout : Math.max(0, p.contracts * exitPrice - mpFee(p.contracts, exitPrice));
+  const pnl = proceeds - p.cost;
+  MP.balance = +(MP.balance + proceeds).toFixed(4);
+  MP.trades.unshift({ t: Date.now(), ticker: p.ticker, side: p.side, contracts: p.contracts, entry: p.cost / p.contracts, exit: exitPrice, reason, pnl: +pnl.toFixed(2) });
+  MP.trades = MP.trades.slice(0, 50); MP.pos = null; mpSave(); mpRender();
+}
+function mpSettleCheck() {
+  const p = MP.pos; if (!p) return;
+  const e = ((K && K.history) || []).find(x => x.ticker === p.ticker);
+  if (e && e.result) { mpClosePos(e.result === p.side ? 1 : 0, 'settled ' + e.result, e.result === p.side ? p.contracts : 0); return; }
+  if (Date.now() > p.close + 15 * 3600e3) mpClosePos(p.cost / p.contracts, 'void refund (result not found)', p.cost);
+}
+function mpBuy(side) {
+  mpSettleCheck();
+  const m = mpMarket(); const msg = $('mpMsg');
+  if (!m) { msg.textContent = 'No live market yet.'; return; }
+  if (Date.parse(m.close) <= nowEx()) { msg.textContent = 'Round closed — wait for next round.'; return; }
+  const age = kAge(); if (age != null && age > 60) { msg.textContent = 'Odds stale (' + Math.round(age) + 's) — not filling.'; return; }
+  if (MP.pos && (MP.pos.side !== side || MP.pos.ticker !== m.ticker)) { msg.textContent = 'Cash out / settle current position first.'; return; }
+  const stake = Math.min(+MP.stake || 0, MP.balance);
+  const [ask] = mpAskBid(side);
+  if (!ask || ask <= 0 || ask >= 1) { msg.textContent = 'No ask price right now.'; return; }
+  const c = mpContractsFor(stake, ask);
+  if (c < 1) { msg.textContent = 'Stake too small for 1 contract at ' + Math.round(ask * 100) + '¢ + fee.'; return; }
+  const cost = c * ask + mpFee(c, ask);
+  MP.balance = +(MP.balance - cost).toFixed(4);
+  if (MP.pos) { MP.pos.contracts += c; MP.pos.cost = +(MP.pos.cost + cost).toFixed(4); }
+  else MP.pos = { ticker: m.ticker, side, contracts: c, cost: +cost.toFixed(4), close: Date.parse(m.close), strike: m.strike, openedAt: Date.now() };
+  mpSave(); msg.textContent = 'Bought ' + c + ' ' + side + ' @ ' + Math.round(ask * 100) + '¢ for ' + mpMoney(cost) + ' (incl. fee). PAPER.';
+  mpRender();
+}
+function mpCashOut() {
+  const p = MP.pos; if (!p) return;
+  const m = mpMarket();
+  if (!m || m.ticker !== p.ticker) { $('mpMsg').textContent = 'Round ended — position will settle from result.'; mpSettleCheck(); return; }
+  const [, bid] = mpAskBid(p.side);
+  if (bid == null || bid <= 0) { $('mpMsg').textContent = 'No bid right now.'; return; }
+  mpClosePos(bid, 'cash out');
+  $('mpMsg').textContent = 'Cashed out @ ' + Math.round(bid * 100) + '¢. PAPER.';
+}
+function mpRender() {
+  const bal = $('mpBal'); if (!bal) return;
+  mpSettleCheck();
+  const m = mpMarket();
+  const [upAsk, upBid] = mpAskBid('UP'), [dnAsk, dnBid] = mpAskBid('DOWN');
+  const cent = x => x == null || !(x > 0) ? '—' : Math.round(x * 100) + '¢';
+  $('mpUpPx').textContent = cent(upAsk); $('mpDnPx').textContent = cent(dnAsk);
+  let equity = MP.balance, posTxt = 'No open position', pnlTxt = '';
+  const p = MP.pos;
+  if (p) {
+    const live = m && m.ticker === p.ticker;
+    const bid = live ? (p.side === 'UP' ? upBid : dnBid) : null;
+    const val = bid != null && bid > 0 ? Math.max(0, p.contracts * bid - mpFee(p.contracts, bid)) : null;
+    if (val != null) equity += val;
+    const left = Math.max(0, Math.round((p.close - nowEx()) / 1000));
+    posTxt = p.side + ' · ' + p.contracts + ' contracts · avg entry ' + Math.round(p.cost / p.contracts * 100) + '¢ · cost ' + mpMoney(p.cost) + (live ? ' · bid ' + cent(bid) + ' · ' + Math.floor(left / 60) + ':' + pad(left % 60) + ' left' : ' · settling…');
+    if (val != null) { const u = val - p.cost; pnlTxt = 'Cash-out value ' + mpMoney(val) + ' · unrealized ' + mpSigned(u); $('mpPnl').style.color = u >= 0 ? '#22c55e' : '#ef4444'; }
+  }
+  bal.textContent = mpMoney(MP.balance);
+  $('mpEq').textContent = mpMoney(equity);
+  $('mpPos').textContent = posTxt; $('mpPnl').textContent = pnlTxt;
+  const wins = MP.trades.filter(t => t.pnl > 0).length, losses = MP.trades.filter(t => t.pnl < 0).length;
+  const tot = MP.trades.reduce((a, t) => a + t.pnl, 0);
+  $('mpRecord').textContent = wins + 'W–' + losses + 'L · total P&L ' + mpSigned(tot) + ' · ' + MP.trades.length + ' trades';
+  $('mpHist').innerHTML = MP.trades.slice(0, 20).map(t => '<div>' + hhmm(t.t) + ' ' + t.side + ' ' + t.contracts + ' @ ' + Math.round(t.entry * 100) + '¢ → ' + (t.reason.startsWith('settled') ? t.reason : Math.round(t.exit * 100) + '¢ ' + t.reason) + ' <b style="color:' + (t.pnl >= 0 ? '#22c55e' : '#ef4444') + '">' + mpSigned(t.pnl) + '</b></div>').join('') || '<div>No trades yet — pick a stake and tap Buy UP or Buy DOWN.</div>';
+  const closed = !m || Date.parse(m.close) <= nowEx();
+  $('mpBuyUp').disabled = closed || (p && p.side !== 'UP');
+  $('mpBuyDn').disabled = closed || (p && p.side !== 'DOWN');
+  $('mpCash').disabled = !p;
+  document.querySelectorAll('.mp-stake').forEach(b => b.classList.toggle('on', +b.dataset.v === +MP.stake));
+}
+(function mpInit() {
+  if (!$('mpBal')) return;
+  document.querySelectorAll('.mp-stake').forEach(b => b.addEventListener('click', () => { MP.stake = +b.dataset.v; $('mpCustom').value = ''; mpSave(); mpRender(); }));
+  $('mpCustom').addEventListener('input', e => { const v = parseFloat(e.target.value); if (v > 0) { MP.stake = v; mpSave(); document.querySelectorAll('.mp-stake').forEach(b => b.classList.remove('on')); } });
+  $('mpBuyUp').addEventListener('click', () => mpBuy('UP'));
+  $('mpBuyDn').addEventListener('click', () => mpBuy('DOWN'));
+  $('mpCash').addEventListener('click', mpCashOut);
+  $('mpReset').addEventListener('click', () => { if (confirm('Reset manual PAPER account to $200? Balance, position and history on this device will be cleared.')) { MP = { balance: 200, stake: 20, pos: null, trades: [] }; $('mpCustom').value = ''; $('mpMsg').textContent = 'Reset to $200 PAPER.'; mpSave(); mpRender(); } });
+  if (![5, 10, 20, 50].includes(+MP.stake)) $('mpCustom').value = MP.stake;
+  mpRender(); setInterval(mpRender, 500);
+})();
+
 })();
