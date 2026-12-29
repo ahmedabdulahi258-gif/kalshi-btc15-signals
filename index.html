@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17">
 <title>BTC 15-min Signals · Kalshi</title>
-<link rel="stylesheet" href="style.css?v=12">
+<link rel="stylesheet" href="style.css?v=13">
 </head><body>
 <header>
   <div class="title"><b>BTC 15‑min Signals</b><span class="sub">Kalshi KXBTC15M · signals only, no trading</span></div>
@@ -68,12 +68,29 @@
   <div class="cap" id="paper800Trades"></div>
 </section>
 
+<div class="chartrow">
 <section class="card chartcard">
   <div class="row-h"><div class="tfs" id="tfs"><button data-tf="1">1s</button><button data-tf="5" class="on">5s</button><button data-tf="60">1m</button><button id="znBtn" class="zon">Zones: ON</button><button id="tgBtn" class="tgo">Targets: ON</button></div>
   <small id="legend" class="legend">&nbsp;</small></div>
   <div id="chartWrap"><div id="chart"></div><div id="vS" class="vline"><span>START</span></div><div id="vE" class="vline"><span>END</span></div><canvas id="zoneCv"></canvas></div>
   <div class="cap">Pinch / drag to zoom &amp; pan · press &amp; hold for crosshair · dashed amber = strike · blue lines = 15‑min window · bars below = buy−sell volume per candle</div>
 </section>
+<aside class="card manual" id="manualPaper">
+  <div class="row-h"><b>Manual paper trade</b><small>PAPER · no real money</small></div>
+  <div class="mp-bal"><div><label>Balance</label><b id="mpBal">$200.00</b></div><div><label>Equity</label><b id="mpEq">$200.00</b></div></div>
+  <div class="cap" id="mpRecord">0W–0L</div>
+  <label class="mp-lab">Stake</label>
+  <div class="mp-stakes"><button type="button" class="mp-stake" data-v="5">$5</button><button type="button" class="mp-stake" data-v="10">$10</button><button type="button" class="mp-stake on" data-v="20">$20</button><button type="button" class="mp-stake" data-v="50">$50</button><input id="mpCustom" type="number" inputmode="decimal" min="1" step="1" placeholder="Custom $"></div>
+  <div class="mp-buys"><button type="button" id="mpBuyUp" class="mp-buy up">Buy UP <span id="mpUpPx">—</span></button><button type="button" id="mpBuyDn" class="mp-buy dn">Buy DOWN <span id="mpDnPx">—</span></button></div>
+  <div class="mp-pos" id="mpPos">No open position</div>
+  <div class="mp-pnl" id="mpPnl"></div>
+  <button type="button" id="mpCash" class="mp-cash" disabled>Cash out at bid</button>
+  <div class="cap" id="mpMsg">Live Kalshi 15-min odds · fill at ask, cash out at bid, Kalshi fees included. One position at a time; tap same side again to add.</div>
+  <div class="mp-hist" id="mpHist"></div>
+  <button type="button" id="mpReset" class="mp-reset">Reset to $200</button>
+  <div class="cap">Saved on this device. Held to close = settles $1/$0 per contract from the round result. Fills assume full size at ask/bid.</div>
+</aside>
+</div>
 
 <section class="card" id="zonePanel">
   <div class="row-h"><b>Next predicted zones</b><small>estimate · based on <span id="zpTf">5s</span> chart</small></div>
@@ -101,5 +118,5 @@
 <script src="confluence.js?v=10"></script>
 <script src="confl_inputs.js?v=1"></script>
 <script src="model.js?v=4"></script>
-<script src="app.js?v=47"></script>
+<script src="app.js?v=48"></script>
 </body></html>
