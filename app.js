@@ -1102,6 +1102,15 @@ function cpMarkers() {
     if (best == null) continue;
     out.push({ time: best, position: r.locked === 'UP' ? 'belowBar' : 'aboveBar', shape: 'circle', color: '#f5c542', text: '🔒 ' + r.locked, size: 0.8 });
   }
+  // FULLPORT marks (user 2026-12-30): orange, at fire time, from relay
+  // fullport fire log in history — alongside existing marks, informational.
+  for (const e of (K && K.history || [])) { const f = e && e.fullport; if (!f || !f.at) continue;
+    let ts = Math.floor(Date.parse(f.at) / 1000 / tf) * tf, best = null;
+    for (const b of lastBars) { if (b.t <= ts) best = b.t; else break; }
+    if (best == null) continue;
+    out.push({ time: best, position: f.side === 'UP' ? 'belowBar' : 'aboveBar', shape: 'circle', color: '#f7931a',
+      text: 'FULLPORT ' + f.side + ' ' + Math.round(f.ask * 100) + '¢', size: 1 });
+  }
   out.sort((a, b) => a.time - b.time);
   const sig = tf + '|' + out.map(x => x.time + x.text).join(',');
   if (sig === cpMarkerSig) return; cpMarkerSig = sig;
