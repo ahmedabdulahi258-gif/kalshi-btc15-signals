@@ -18,10 +18,25 @@ ul{list-style:none;padding:0;margin:16px 0}li{padding:7px 0;border-bottom:1px so
 li b{float:right}.ok{color:#2ecc71}.bad{color:#ff6b6b}
 .risk{background:#2a1a00;border:1px solid #f7931a;border-radius:14px;padding:14px;color:#ffd9a0;line-height:1.45}
 .foot{color:#777;font-size:12px;line-height:1.5;margin-top:14px}
+.chartWrap{margin:14px 0 4px;background:#0a0a0a;border:1px solid #222;border-radius:14px;padding:10px}
+.chartHead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.chartHead b{font-size:14px}.nowLine{font-size:14px;font-weight:800}
+.tf{display:flex;gap:6px}.tf button{background:#1a1a1a;color:#bbb;border:1px solid #333;border-radius:999px;padding:5px 12px;font-weight:700}
+.tf button.on{background:#f7931a;color:#000;border-color:#f7931a}
+canvas{width:100%;display:block}#chart{height:220px}#oddsChart{height:64px}
+.chartNote{color:#888;font-size:11px;margin-top:6px}
 </style></head><body><div class="card">
 <div class="head"><div class="btc">₿</div><div><h1>BTC 15 min</h1><div class="sub">Fullport Zone · same strict rules as the bot · informational only</div></div></div>
 <div id="verdict" class="no">LOADING…</div><div id="why">Reading live relay odds…</div>
 <div class="pills"><div class="pill up" id="upPill">Up · –</div><div class="pill dn" id="dnPill">Down · –</div></div>
+<div class="chartWrap">
+<div class="chartHead"><b>BTC this round</b><span class="nowLine" id="nowLine">Now –</span>
+<span class="tf"><button data-tf="1">1s</button><button data-tf="5" class="on">5s</button><button data-tf="60">1m</button></span></div>
+<canvas id="chart"></canvas>
+<div class="chartNote" id="chartNote">Orange line = target/strike. Candles + Now from live ticks anchored to BRTI proxy ±~$10.</div>
+<canvas id="oddsChart"></canvas>
+<div class="chartNote">Up odds (green) and flip chance (red) since you opened this page.</div>
+</div>
 <div class="grid">
 <div class="box"><small>Target (strike)</small><b id="strike">–</b></div>
 <div class="box"><small>Now (BRTI proxy ±~$10)</small><b id="spot">–</b></div>
@@ -31,7 +46,7 @@ li b{float:right}.ok{color:#2ecc71}.bad{color:#ff6b6b}
 <ul id="checks"></ul>
 <div class="risk" id="risk"></div>
 <div class="foot">FULLPORT ZONE only when every check passes. Not a guarantee and not “safe”: at 85¢ you risk $85 to make $15 before fees, breakeven is 85% before fees, and even a true 90% hit loses 1 time in 10. Fullporting repeatedly eventually wipes the account on the losing round. Size like you can lose it all, because you can.<br><br>
-Same rules as the main bot: strict gate model ≥75% + edge ≥5pts (loosened for this site only; main bot stays 14pts), confidence ≥0.78, order-flow / checklist / RSI / VWAP filters inside the bot confidence, flip prediction, BRTI-proxy spot, stale block &gt;10s, early calls allowed. Only change: ask zone is your 80–90¢ instead of the bot's 50–85¢ cap. Math: edge ≥5pts (loosened for this site only; main bot stays 14pts) at 85¢ needs model ≥99%, and the model caps at 98.5%, so this can only fire at about 80–84¢ — 85–90¢ will read NOT YET. That is your rules working as written, not a bug.<br><br>
+Same rules as the main bot: strict gate model ≥75% + edge ≥5pts (loosened for this site only; main bot stays 14pts), confidence ≥0.78, order-flow / checklist / RSI / VWAP filters inside the bot confidence, flip prediction, BRTI-proxy spot, stale block &gt;10s, early calls allowed. Only change: ask zone is your 80–90¢ instead of the bot's 50–85¢ cap. Math: edge ≥5pts at 85¢ needs model ≥90%, at 90¢ needs model ≥95%.<br><br>
 Backtest on the relay's 60-round history: no entered call was in the 80–90¢ zone (entries were 63–72¢), so there is no direct sample for this zone. Locked rounds in that window settled 30/31, but that is not the same entry price. Public data only, no Kalshi login, no trades placed.</div>
 </div>
 <script>
@@ -89,5 +104,74 @@ function render(){
   const a=Math.round(ask*100);
   $('risk').innerHTML='<b>Risk math at '+a+'¢:</b> risk $'+a+' to make $'+(100-a)+' per 100 contracts before fees. Breakeven = '+a+'% before fees (higher after). Model says '+pct(pSide)+' — if the model is right, this still loses about '+Math.round((1-pSide)*100)+' times in 100. One loss wipes '+(a/Math.max(1,100-a)).toFixed(1)+' wins.';
 }
+// ---------------- chart ----------------
+let TF=5, livePx=null, liveAt=0, anchorOff=0, oddsHist=[];
+document.querySelectorAll('.tf button').forEach(b=>b.onclick=()=>{TF=+b.dataset.tf;document.querySelectorAll('.tf button').forEach(x=>x.classList.toggle('on',x===b));drawChart();});
+function candles(){
+  if(!K||!K.cb||!K.market)return[];
+  const open=Date.parse(K.market.open)/1000, close=Date.parse(K.market.close)/1000; let out=[];
+  if(TF===1){const c=K.cb.candles1s; if(c&&c.r)out=c.r.map((r,i)=>r?{t:c.t0+i,o:c.p0+r[0],h:c.p0+r[1],l:c.p0+r[2],c:c.p0+r[3]}:null).filter(Boolean);}
+  else{const arr=TF===5?K.cb.candles5s:K.cb.candles1m; if(arr)out=arr.map(a=>({t:a[0],o:a[1],h:a[2],l:a[3],c:a[4]}));}
+  out=out.filter(x=>x.t>=open-TF&&x.t<=close);
+  // live tick updates/extends last candle
+  if(livePx!=null&&Date.now()-liveAt<5000){
+    const now=livePx+anchorOff, bt=Math.floor(Date.now()/1000/TF)*TF;
+    let last=out[out.length-1];
+    if(!last||bt>last.t){last={t:bt,o:now,h:now,l:now,c:now};out.push(last);}
+    else{last.c=now;last.h=Math.max(last.h,now);last.l=Math.min(last.l,now);}
+  }
+  return out;
+}
+function setupCanvas(cv){const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==w*dpr){cv.width=w*dpr;cv.height=h*dpr;}const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);return[x,w,h];}
+function drawChart(){
+  if(!K||!K.market)return;
+  const m=K.market, data=candles(); if(!data.length)return;
+  const [x,W,H]=setupCanvas($('chart')); x.clearRect(0,0,W,H);
+  const open=Date.parse(m.open)/1000, close=Date.parse(m.close)/1000;
+  let lo=Math.min(m.strike,...data.map(d=>d.l)), hi=Math.max(m.strike,...data.map(d=>d.h));
+  const pad=Math.max(8,(hi-lo)*0.12); lo-=pad; hi+=pad;
+  const X=t=>8+(t-open)/(close-open)*(W-64), Y=p=>8+(hi-p)/(hi-lo)*(H-24);
+  x.strokeStyle='#222';x.fillStyle='#888';x.font='10px sans-serif';
+  for(let i=0;i<=3;i++){const p=lo+(hi-lo)*i/3,y=Y(p);x.beginPath();x.moveTo(8,y);x.lineTo(W-56,y);x.stroke();x.fillText('$'+Math.round(p).toLocaleString(),W-52,y+3);}
+  const bw=Math.max(1,(W-64)/Math.max(20,(close-open)/TF)*0.65);
+  for(const d of data){const up=d.c>=d.o,col=up?'#2ecc71':'#ff6b6b';x.strokeStyle=col;x.fillStyle=col;
+    x.beginPath();x.moveTo(X(d.t),Y(d.h));x.lineTo(X(d.t),Y(d.l));x.stroke();
+    const y1=Y(Math.max(d.o,d.c)),y2=Y(Math.min(d.o,d.c));x.fillRect(X(d.t)-bw/2,y1,bw,Math.max(1,y2-y1));}
+  // target line
+  x.strokeStyle='#f7931a';x.lineWidth=2;x.setLineDash([6,4]);x.beginPath();x.moveTo(8,Y(m.strike));x.lineTo(W-56,Y(m.strike));x.stroke();x.setLineDash([]);
+  x.fillStyle='#f7931a';x.font='bold 11px sans-serif';x.fillText('TARGET $'+Math.round(m.strike).toLocaleString(),10,Y(m.strike)-5);
+  // now line + delta
+  const now=(livePx!=null&&Date.now()-liveAt<5000)?livePx+anchorOff:K.spot, dist=now-m.strike;
+  x.strokeStyle=dist>=0?'#2ecc71':'#ff6b6b';x.lineWidth=1;x.beginPath();x.moveTo(8,Y(now));x.lineTo(W-56,Y(now));x.stroke();
+  x.fillStyle=dist>=0?'#2ecc71':'#ff6b6b';x.beginPath();x.arc(X(Math.min(close,Date.now()/1000)),Y(now),3.5,0,7);x.fill();
+  $('nowLine').textContent='Now $'+Math.round(now).toLocaleString()+' '+(dist>=0?'▲ $':'▼ $')+Math.abs(Math.round(dist));
+  $('nowLine').style.color=dist>=0?'#2ecc71':'#ff6b6b';
+  drawOdds();
+}
+function drawOdds(){
+  const cv=$('oddsChart'); if(oddsHist.length<2)return;
+  const [x,W,H]=setupCanvas(cv); x.clearRect(0,0,W,H);
+  const t0=oddsHist[0].t,t1=Math.max(t0+1,oddsHist[oddsHist.length-1].t);
+  const line=(key,col)=>{x.strokeStyle=col;x.lineWidth=2;x.beginPath();oddsHist.forEach((p,i)=>{const px=8+(p.t-t0)/(t1-t0)*(W-16),py=6+(1-p[key])*(H-16);i?x.lineTo(px,py):x.moveTo(px,py);});x.stroke();};
+  x.strokeStyle='#333';x.setLineDash([4,4]);x.beginPath();x.moveTo(8,6+0.15*(H-16));x.lineTo(W-8,6+0.15*(H-16));x.stroke();x.setLineDash([]);
+  line('up','#2ecc71');line('flip','#ff6b6b');
+  const last=oddsHist[oddsHist.length-1];x.font='bold 11px sans-serif';x.fillStyle='#2ecc71';x.fillText('Up '+Math.round(last.up*100)+'¢',10,14);
+  x.fillStyle='#ff6b6b';x.fillText('Flip '+Math.round(last.flip*100)+'%',70,14);
+}
+// live Coinbase ticks, anchored to relay BRTI proxy (same approach as main site)
+let ws,wsBack=500;
+function connectWS(){
+  try{ws&&ws.close();}catch(e){}
+  ws=new WebSocket('wss://ws-feed.exchange.coinbase.com');
+  ws.onopen=()=>{wsBack=500;ws.send(JSON.stringify({type:'subscribe',product_ids:['BTC-USD'],channels:['matches']}));};
+  ws.onmessage=ev=>{const msg=JSON.parse(ev.data);if(msg.type!=='match'&&msg.type!=='last_match')return;
+    livePx=+msg.price;liveAt=Date.now();
+    if(K&&K.spot)anchorOff=anchorOff*0.9+(K.spot-livePx)*0.1;
+    drawChart();};
+  ws.onclose=ws.onerror=()=>setTimeout(connectWS,wsBack=Math.min(wsBack*1.7,8000));
+}
+connectWS();
+const _render=render;
+render=function(){_render();if(K&&K.market){const sg=K.signal||{};oddsHist.push({t:Date.now(),up:K.market.yesAsk,flip:1-(sg.pUpShown??0.5)});if(oddsHist.length>450)oddsHist.shift();drawChart();}};
 poll();setInterval(poll,2000);setInterval(()=>{if(K)render();},1000);
 </script></body></html>
