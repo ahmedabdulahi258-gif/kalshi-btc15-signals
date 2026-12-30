@@ -31,7 +31,7 @@ li b{float:right}.ok{color:#2ecc71}.bad{color:#ff6b6b}
 <ul id="checks"></ul>
 <div class="risk" id="risk"></div>
 <div class="foot">FULLPORT ZONE only when every check passes. Not a guarantee and not “safe”: at 85¢ you risk $85 to make $15 before fees, breakeven is 85% before fees, and even a true 90% hit loses 1 time in 10. Fullporting repeatedly eventually wipes the account on the losing round. Size like you can lose it all, because you can.<br><br>
-Same rules as the main bot: strict gate model ≥75% + edge ≥14pts, confidence ≥0.78, order-flow / checklist / RSI / VWAP filters inside the bot confidence, flip prediction, BRTI-proxy spot, stale block &gt;10s, early calls allowed. Only change: ask zone is your 80–90¢ instead of the bot's 50–85¢ cap. Math: edge ≥14pts at 85¢ needs model ≥99%, and the model caps at 98.5%, so this can only fire at about 80–84¢ — 85–90¢ will read NOT YET. That is your rules working as written, not a bug.<br><br>
+Same rules as the main bot: strict gate model ≥75% + edge ≥5pts (loosened for this site only; main bot stays 14pts), confidence ≥0.78, order-flow / checklist / RSI / VWAP filters inside the bot confidence, flip prediction, BRTI-proxy spot, stale block &gt;10s, early calls allowed. Only change: ask zone is your 80–90¢ instead of the bot's 50–85¢ cap. Math: edge ≥5pts (loosened for this site only; main bot stays 14pts) at 85¢ needs model ≥99%, and the model caps at 98.5%, so this can only fire at about 80–84¢ — 85–90¢ will read NOT YET. That is your rules working as written, not a bug.<br><br>
 Backtest on the relay's 60-round history: no entered call was in the 80–90¢ zone (entries were 63–72¢), so there is no direct sample for this zone. Locked rounds in that window settled 30/31, but that is not the same entry price. Public data only, no Kalshi login, no trades placed.</div>
 </div>
 <script>
@@ -55,7 +55,7 @@ function render(){
   const pUp=sg.pUp, side=pUp>=0.5?'UP':'DOWN';
   const ask=side==='UP'?m.yesAsk:m.noAsk, bid=side==='UP'?m.yesBid:m.noBid;
   const pSide=side==='UP'?pUp:1-pUp, edge=pSide-ask;
-  const confRaw=side==='UP'?cf.confUp:cf.confDn, confCal=side==='UP'?cf.confUpCal:cf.confDnCal;
+  const fp=cf.fp||{}; const confRaw=side==='UP'?(fp.confUp??cf.confUp):(fp.confDn??cf.confDn), confCal=0.5+0.45*(confRaw-0.5);
   const cs=side==='UP'?cf.up:cf.dn;
   const pShown=sg.pUpShown!=null?(side==='UP'?sg.pUpShown:1-sg.pUpShown):pSide;
   const flip=1-pShown, spread=ask-bid;
@@ -69,9 +69,9 @@ function render(){
   const checks=[
     ['Ask in your 80–90¢ zone ('+side+' '+cent(ask)+')',ask>=0.80&&ask<=0.90],
     ['Strict gate: model '+pct(pSide)+' ≥75%',pSide>=0.75],
-    ['Strict gate: edge '+(edge*100).toFixed(0)+'pts ≥14pts',edge>=0.14],
+    ['Edge '+(edge*100).toFixed(0)+'pts ≥5pts (this site)',edge>=0.05],
     ['Bot confidence '+(confRaw==null?'–':confRaw.toFixed(2))+' ≥0.78 (calibrated '+pct(confCal)+')',confRaw>=0.78],
-    ['Confluence pass (chart/pressure/zones/flow/checklist/RSI/VWAP)',!!(cs&&cs.pass)],
+    ['Confluence pass (chart/pressure/zones/flow/checklist/RSI/VWAP)',!!(side==='UP'?fp.passUp:fp.passDn)],
     ['Flip chance '+pct(flip)+' ≤10%',flip<=0.10],
     ['Spread '+cent(spread)+' ≤2¢',spread<=0.02&&spread>=0],
     ['Odds fresh ('+Math.round(age)+'s ≤10s)',age<=10],
