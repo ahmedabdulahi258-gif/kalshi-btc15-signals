@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-cache">
+<title>BTC 15 min · Fullport Zone</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;font-family:-apple-system,system-ui,sans-serif;padding:16px}
+.card{max-width:520px;margin:0 auto;background:#111;border:1px solid #2a2a2a;border-radius:20px;padding:20px}
+.head{display:flex;align-items:center;gap:10px}.btc{width:38px;height:38px;border-radius:50%;background:#f7931a;color:#fff;display:grid;place-items:center;font-size:24px;font-weight:800}
+h1{font-size:20px;margin:0}.sub{color:#999;font-size:13px}
+#verdict{margin:22px 0 6px;text-align:center;font-size:34px;font-weight:900;letter-spacing:.5px}
+#verdict.zone{color:#2ecc71}#verdict.no{color:#ff9f43}#verdict.stale{color:#ff5252}
+#why{text-align:center;color:#bbb;min-height:40px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0}
+.box{background:#1a1a1a;border-radius:14px;padding:12px}.box small{color:#999;display:block}.box b{font-size:20px}
+.pills{display:grid;grid-template-columns:1fr 1fr;gap:10px}.pill{border-radius:999px;padding:14px;text-align:center;font-weight:800}
+.up{background:#123d24;color:#2ecc71}.dn{background:#3d1212;color:#ff6b6b}
+ul{list-style:none;padding:0;margin:16px 0}li{padding:7px 0;border-bottom:1px solid #222;color:#ccc}
+li b{float:right}.ok{color:#2ecc71}.bad{color:#ff6b6b}
+.risk{background:#2a1a00;border:1px solid #f7931a;border-radius:14px;padding:14px;color:#ffd9a0;line-height:1.45}
+.foot{color:#777;font-size:12px;line-height:1.5;margin-top:14px}
+</style></head><body><div class="card">
+<div class="head"><div class="btc">₿</div><div><h1>BTC 15 min</h1><div class="sub">Fullport Zone · same strict rules as the bot · informational only</div></div></div>
+<div id="verdict" class="no">LOADING…</div><div id="why">Reading live relay odds…</div>
+<div class="pills"><div class="pill up" id="upPill">Up · –</div><div class="pill dn" id="dnPill">Down · –</div></div>
+<div class="grid">
+<div class="box"><small>Target (strike)</small><b id="strike">–</b></div>
+<div class="box"><small>Now (BRTI proxy ±~$10)</small><b id="spot">–</b></div>
+<div class="box"><small>Time left</small><b id="left">–</b></div>
+<div class="box"><small>Odds age</small><b id="age">–</b></div>
+</div>
+<ul id="checks"></ul>
+<div class="risk" id="risk"></div>
+<div class="foot">FULLPORT ZONE only when every check passes. Not a guarantee and not “safe”: at 85¢ you risk $85 to make $15 before fees, breakeven is 85% before fees, and even a true 90% hit loses 1 time in 10. Fullporting repeatedly eventually wipes the account on the losing round. Size like you can lose it all, because you can.<br><br>
+Same rules as the main bot: strict gate model ≥75% + edge ≥14pts, confidence ≥0.78, order-flow / checklist / RSI / VWAP filters inside the bot confidence, flip prediction, BRTI-proxy spot, stale block &gt;10s, early calls allowed. Only change: ask zone is your 80–90¢ instead of the bot's 50–85¢ cap. Math: edge ≥14pts at 85¢ needs model ≥99%, and the model caps at 98.5%, so this can only fire at about 80–84¢ — 85–90¢ will read NOT YET. That is your rules working as written, not a bug.<br><br>
+Backtest on the relay's 60-round history: no entered call was in the 80–90¢ zone (entries were 63–72¢), so there is no direct sample for this zone. Locked rounds in that window settled 30/31, but that is not the same entry price. Public data only, no Kalshi login, no trades placed.</div>
+</div>
+<script>
+const RAW='https://raw.githubusercontent.com/ahmedabdulahi258-gif/kalshi-btc15-signals/data/s/';
+let K=null;
+const $=id=>document.getElementById(id);
+const pct=x=>x==null?'–':Math.round(x*100)+'%';
+const cent=x=>x==null?'–':Math.round(x*100)+'¢';
+async function poll(){
+  const top=Math.floor((Date.now()-4000)/4000), tries=[];
+  for(let i=0;i<12;i++)tries.push(top-i);
+  const res=await Promise.all(tries.map(s=>fetch(RAW+s+'.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)));
+  const best=res.filter(Boolean).sort((a,b)=>(b.publishedAt||0)-(a.publishedAt||0))[0];
+  if(best&&(!K||best.publishedAt>=K.publishedAt)){K=best;render();}
+}
+function render(){
+  if(!K||!K.market)return;
+  const m=K.market,sg=K.signal||{},cf=K.confluence||{};
+  const age=(Date.now()-K.kalshiAt)/1000;
+  const minsLeft=Math.max(0,(Date.parse(m.close)-Date.now())/60000);
+  const pUp=sg.pUp, side=pUp>=0.5?'UP':'DOWN';
+  const ask=side==='UP'?m.yesAsk:m.noAsk, bid=side==='UP'?m.yesBid:m.noBid;
+  const pSide=side==='UP'?pUp:1-pUp, edge=pSide-ask;
+  const confRaw=side==='UP'?cf.confUp:cf.confDn, confCal=side==='UP'?cf.confUpCal:cf.confDnCal;
+  const cs=side==='UP'?cf.up:cf.dn;
+  const pShown=sg.pUpShown!=null?(side==='UP'?sg.pUpShown:1-sg.pUpShown):pSide;
+  const flip=1-pShown, spread=ask-bid;
+  const spot=K.spot, dist=spot-m.strike;
+  $('strike').textContent='$'+Math.round(m.strike).toLocaleString();
+  $('spot').textContent='$'+Math.round(spot).toLocaleString()+' ('+(dist>=0?'▲ $':'▼ $')+Math.abs(Math.round(dist))+')';
+  $('left').textContent=minsLeft>=1?minsLeft.toFixed(1)+' min':Math.round(minsLeft*60)+'s';
+  $('age').textContent=Math.max(0,Math.round(age))+'s';
+  $('upPill').textContent='Up · '+cent(m.yesAsk);
+  $('dnPill').textContent='Down · '+cent(m.noAsk);
+  const checks=[
+    ['Ask in your 80–90¢ zone ('+side+' '+cent(ask)+')',ask>=0.80&&ask<=0.90],
+    ['Strict gate: model '+pct(pSide)+' ≥75%',pSide>=0.75],
+    ['Strict gate: edge '+(edge*100).toFixed(0)+'pts ≥14pts',edge>=0.14],
+    ['Bot confidence '+(confRaw==null?'–':confRaw.toFixed(2))+' ≥0.78 (calibrated '+pct(confCal)+')',confRaw>=0.78],
+    ['Confluence pass (chart/pressure/zones/flow/checklist/RSI/VWAP)',!!(cs&&cs.pass)],
+    ['Flip chance '+pct(flip)+' ≤10%',flip<=0.10],
+    ['Spread '+cent(spread)+' ≤2¢',spread<=0.02&&spread>=0],
+    ['Odds fresh ('+Math.round(age)+'s ≤10s)',age<=10],
+    ['At least 45s left to act',minsLeft>=0.75],
+    ['Spot on the '+side+' side of strike',side==='UP'?dist>0:dist<0],
+  ];
+  $('checks').innerHTML=checks.map(c=>'<li>'+c[0]+'<b class="'+(c[1]?'ok':'bad')+'">'+(c[1]?'✓':'✗')+'</b></li>').join('');
+  const all=checks.every(c=>c[1]);
+  const v=$('verdict');
+  if(age>10){v.textContent='STALE — NO';v.className='stale';$('why').textContent='Odds are '+Math.round(age)+'s old. Do not act on stale odds.';}
+  else if(all){v.textContent='FULLPORT ZONE · '+side;v.className='zone';$('why').textContent=side+' at '+cent(ask)+', model '+pct(pSide)+', edge '+(edge*100).toFixed(0)+'pts, flip '+pct(flip)+'. Still can lose — see risk below.';}
+  else{v.textContent='NOT YET / NO';v.className='no';
+    const miss=checks.filter(c=>!c[1]).map(c=>c[0].split('(')[0].trim());
+    $('why').textContent='Waiting on: '+miss.slice(0,3).join(' · ')+(miss.length>3?' · +'+(miss.length-3)+' more':'');}
+  const a=Math.round(ask*100);
+  $('risk').innerHTML='<b>Risk math at '+a+'¢:</b> risk $'+a+' to make $'+(100-a)+' per 100 contracts before fees. Breakeven = '+a+'% before fees (higher after). Model says '+pct(pSide)+' — if the model is right, this still loses about '+Math.round((1-pSide)*100)+' times in 100. One loss wipes '+(a/Math.max(1,100-a)).toFixed(1)+' wins.';
+}
+poll();setInterval(poll,2000);setInterval(()=>{if(K)render();},1000);
+</script></body></html>
